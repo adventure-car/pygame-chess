@@ -1450,6 +1450,34 @@ def game_record(g):
     return base
 
 
+def auto_title(rec):
+    if rec.get("kind") == 4 or "names" in rec:
+        return " / ".join(str(n) for n in rec.get("names", []))[:60]
+    return "%s vs %s" % (rec.get("white", "?"), rec.get("black", "?"))
+
+
+def write_record(path, rec):
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+
+
+def record_for(g):
+    """What saving this screen's game writes: a live game, or a replay (with its analysis if it's done)."""
+    if getattr(g, "is_replay", False):
+        rec = dict(g.rec)
+        an = getattr(g, "analyzer", None)
+        if an and an.finished:
+            rec["analysis"] = [list(r) if r else None for r in an.results]
+        return rec
+    rec = game_record(g)
+    rv = getattr(g, "review", None)
+    if rv and rv.finished:
+        rec["analysis"] = [list(r) if r else None for r in rv.results]
+    return rec
+
+
 def add_analysis(path, analysis):
     """Store the ratings in an already saved game.  Returns the path, or None."""
     try:
@@ -1937,12 +1965,18 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
             for label, rect in self.review_buttons():
                 button(s, rect, label)
 
-    REVIEW_BTN = pygame.Rect(20 + BOARD_PX // 2 - 80, 20 + BOARD_PX // 2 + 66, 160, 42)
+    REVIEW_BTN = pygame.Rect(20 + BOARD_PX // 2 - 170, 20 + BOARD_PX // 2 + 66, 160, 42)
+    SAVE_BTN = pygame.Rect(20 + BOARD_PX // 2 + 10, 20 + BOARD_PX // 2 + 66, 160, 42)
+    SAVE_IN_REVIEW = pygame.Rect(40, 20 + BOARD_PX - 54, 150, 40)
 
     def review_buttons(self):
+        """Buttons over the board once the game is over: Review / Close review, and Save (or Rename)."""
         if not (self.result and not self.anim and self.moves):
             return []
-        return [("Close review", GameReview.CLOSE)] if self.show_review else [("Review", self.REVIEW_BTN)]
+        save = "Rename" if getattr(self, "saved_path", None) else "Save"
+        if self.show_review:
+            return [("Close review", GameReview.CLOSE), (save, self.SAVE_IN_REVIEW)]
+        return [("Review", self.REVIEW_BTN), (save, self.SAVE_BTN)]
 
     def start_review(self):
         """Analyse the finished game in the background (when Review is pressed)."""
@@ -2328,6 +2362,15 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
         self.draw_choice(s)
         if self.result and not self.anim:
             overlay(s, self.result, self.HINT)
+            for label, rect in self.review_buttons():
+                button(s, rect, label)
+
+    SAVE_BTN = pygame.Rect(20 + BOARD_PX // 2 - 80, 20 + BOARD_PX // 2 + 66, 160, 42)
+
+    def review_buttons(self):
+        if not self.result or self.anim or getattr(self, "is_replay", False) or not self.events:
+            return []
+        return [("Rename" if getattr(self, "saved_path", None) else "Save", self.SAVE_BTN)]
 
     def draw_panel(self, s):
         px = 760
@@ -3762,6 +3805,7 @@ class Lobby:
     BACK = pygame.Rect(80, 680, 200, 50)
     INBOX = pygame.Rect(300, 680, 240, 50)
     WATCH_INPUT = pygame.Rect(250, 584, 380, 44)
+    RANDOM = pygame.Rect(560, 680, 220, 50)
     NETS_BTN = pygame.Rect(W - 80 - 250, 102, 250, 40)
     WATCH_BTN = pygame.Rect(650, 584, 190, 44)
 
@@ -4012,6 +4056,9 @@ class Lobby:
         if self.INBOX.collidepoint(pos):
             self.app.state = "challenges"
             return
+        if self.RANDOM.collidepoint(pos):
+            self.app.state = "random"
+            return
         if self.NETS_BTN.collidepoint(pos):
             self.app.internet.set(not self.app.internet.enabled)
             return
@@ -4132,6 +4179,7 @@ class Lobby:
              "you, allow Python / TCP port %d through your firewall." % NET_PORT, 18, (W // 2, 646), MUTED, center=True)
         button(s, self.BACK, "Back")
         inbox.draw_button(s, self.INBOX)
+        button(s, self.RANDOM, "Random match", self.app.random.mode is not None)
 
 
 class Inbox:
@@ -4232,6 +4280,15 @@ class Inbox:
                         self.spectate(e, msg)
                     elif t in ("challenge", "t_invite") and (self.busy() or len(self.ready()) >= self.MAX):
                         self.remove(e, {"type": "decline", "reason": "busy"})
+                    elif t == "challenge" and msg.get("random"):     # another random-match searcher found us
+                        rm = self.app.random
+                        if rm.searching_lan() and valid_challenge(msg) and msg.get("variant") == rm.variant():
+                            e["peer"].send({"type": "accept", "name": self.name})
+                            self.entries.remove(e)
+                            rm.begin(e["peer"], msg["host_side"], clean_name(msg.get("name", "")) or e["peer"].addr,
+                                     msg["variant"])
+                            return
+                        self.remove(e, {"type": "decline", "reason": "not searching for a random game"})
                     elif t == "t_invite" and valid_tinvite(msg):
                         e["msg"] = msg
                         who = str(msg.get("name") or e["peer"].addr)[:20]
@@ -4752,7 +4809,6 @@ class TournamentDirector:
         self.cur_round = -1
         self.dirty = False
         self.chat = TournamentChat(lambda msg: self.post_chat(self.me, msg))
-        self.saved_records = {}            # match id -> (saved path, record) for replays opened here
 
     # ---- setup -------------------------------------------------------------
     def teams(self):
@@ -5033,15 +5089,11 @@ class TournamentDirector:
                         result=getattr(srv, "result_neutral", None) or srv.result or m.note)
         return base
 
-    def view_record(self, mid):
-        """The organizer opens a finished match's replay (saved once to Saved games)."""
-        if mid not in self.saved_records:
-            rec = self.match_record(mid)
-            if not rec:
-                return
-            self.saved_records[mid] = (save_game(rec), rec)
-        path, rec = self.saved_records[mid]
-        self.app.open_record(load_record(path) or rec, path, "tournament")
+    def record_action(self, mid, action):
+        """The organizer replays or saves a finished match."""
+        rec = self.match_record(mid)
+        if rec:
+            self.app.tournament_record(rec, action)
 
     def match_done(self, m, winner_slots, note):
         if m.status == "done":
@@ -5257,18 +5309,18 @@ class TournamentClient:
         self.ended = None
         self.chat = TournamentChat(lambda msg: self.conn.send({"type": "t_chat", "text": msg}))
         self.next_at = None
-        self.saved_records = {}
+        self.records, self.wanted = {}, {}         # match id -> record; what to do when it arrives
 
     def watch(self, mid):
         if not self.ended:
             self.conn.send({"type": "t_watch", "match": mid})
 
-    def view_record(self, mid):
-        """Replay a finished match: ask the organizer once, then it's in Saved games."""
-        if mid in self.saved_records:
-            path, rec = self.saved_records[mid]
-            self.app.open_record(load_record(path) or rec, path, "tournament")
+    def record_action(self, mid, action):
+        """Replay or save a finished match (its moves come from the organizer, once)."""
+        if mid in self.records:
+            self.app.tournament_record(self.records[mid], action)
         elif not self.ended:
+            self.wanted[mid] = action
             self.conn.send({"type": "t_record", "match": mid})
 
     def leave(self):
@@ -5308,11 +5360,10 @@ class TournamentClient:
             elif t == "t_chat":
                 self.chat.receive(msg.get("who"), msg.get("text", ""), self.app.state == "tournament")
             elif t == "t_record" and isinstance(msg.get("record"), dict):
-                mid, rec = msg.get("match"), msg["record"]
-                if mid not in self.saved_records:
-                    self.saved_records[mid] = (save_game(rec), rec)
-                path, rec = self.saved_records[mid]
-                self.app.open_record(rec, path, "tournament")
+                mid = msg.get("match")
+                self.records[mid] = msg["record"]
+                if mid in self.wanted:
+                    self.app.tournament_record(msg["record"], self.wanted.pop(mid))
             elif t == "t_end":
                 self.ended = str(msg.get("reason") or "The tournament ended")[:80]
             elif t == "_closed":
@@ -5385,11 +5436,14 @@ class TournamentView:
     BACK = pygame.Rect(80, 690, 200, 46)
     END = pygame.Rect(300, 690, 230, 46)
     RETURN = pygame.Rect(550, 690, 190, 46)
+    REPLAY_SEL = pygame.Rect(550, 690, 92, 46)       # for a selected finished match
+    SAVE_SEL = pygame.Rect(648, 690, 92, 46)
     BRACKET_W = 700                        # the chat panel sits to the right
     TOP, BOTTOM = 150, 670
 
     def __init__(self, app):
         self.app = app
+        self.selected = None                 # a finished match picked on the bracket (Replay / Save)
 
     def source(self):
         a = self.app
@@ -5483,9 +5537,17 @@ class TournamentView:
             return
         if a.parked and not a.parked.result:
             return                           # finish (or return to) your own match first
+        src = a.td if director else a.tclient
+        if self.selected is not None and src:
+            if self.REPLAY_SEL.collidepoint(pos):
+                src.record_action(self.selected, "replay")
+                return
+            if self.SAVE_SEL.collidepoint(pos):
+                src.record_action(self.selected, "save")
+                return
         for m, rect, _ in self.boxes(st):
             if m and m["status"] == "done" and rect.collidepoint(pos):
-                (a.td if director else a.tclient).view_record(m["id"])
+                self.selected = None if self.selected == m["id"] else m["id"]
                 return
             if m and m["status"] == "live" and rect.collidepoint(pos):
                 if director:
@@ -5543,8 +5605,10 @@ class TournamentView:
                 if st["teams"] and len(m["slots"]) == 4:      # pairs are teams
                     yy = rect.y + 4 + 2 * rh - 1
                     pygame.draw.line(s, (68, 64, 60), (rect.x + 6, yy), (rect.right - 6, yy), 1)
-                note = ("Click to replay" if hover else m["note"]) if m["status"] == "done" else \
-                    ("LIVE - click to watch" if hover else m["note"])
+                note = ("Click to select" if hover and self.selected != m["id"] else m["note"]) \
+                    if m["status"] == "done" else ("LIVE - click to watch" if hover else m["note"])
+                if m["status"] == "done" and self.selected == m["id"]:
+                    pygame.draw.rect(s, (240, 200, 80), rect, 3, border_radius=6)
                 if note:
                     text(s, note[:int(rect.w / 6.5)], max(12, rh - 3), (rect.x + 8, rect.y + 5 + len(m["slots"]) * rh),
                          ACCENT if live else MUTED)
@@ -5555,6 +5619,9 @@ class TournamentView:
         button(s, self.BACK, "Menu")
         if a.parked:
             button(s, self.RETURN, "Return to match", selected=not a.parked.result)
+        elif self.selected is not None and st and any(m["id"] == self.selected for m in st["matches"]):
+            button(s, self.REPLAY_SEL, "Replay")
+            button(s, self.SAVE_SEL, "Save")
         button(s, self.END, ("End tournament" if director else "Leave tournament") if not
                (st and st.get("champions")) else "Close tournament")
 
@@ -5568,13 +5635,17 @@ SAVE_KEEP = 200                     # oldest saved games are removed beyond this
 
 def save_game(record):
     """Write one game (moves + analysis) to saved_games/.  Returns the file path, or None.
-    The same game saved twice (e.g. your own tournament match, then its replay) keeps one file."""
+    The same game saved twice (e.g. your own tournament match, then its replay) keeps one file:
+    the existing file is updated (new name, plus the analysis if this copy has it)."""
     try:
-        key = (record.get("variant"), record.get("moves"), record.get("events"))
-        for path in sorted(saved_game_files(), key=os.path.getmtime, reverse=True)[:15]:
-            old = load_record(path)
-            if old and (old.get("variant"), old.get("moves"), old.get("events")) == key:
-                return path
+        path = find_saved(record)
+        if path:
+            old = load_record(path) or {}
+            old["title"] = record.get("title") or old.get("title")
+            if record.get("analysis") and not old.get("analysis"):
+                old["analysis"] = record["analysis"]
+            write_record(path, old)
+            return path
         os.makedirs(SAVE_DIR, exist_ok=True)
         stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
         who = "%s-vs-%s" % (record["white"], record["black"]) if "white" in record else \
@@ -5601,6 +5672,16 @@ def saved_game_files():
         return [os.path.join(SAVE_DIR, n) for n in os.listdir(SAVE_DIR) if n.endswith(".json")]
     except OSError:
         return []
+
+
+def find_saved(record):
+    """The saved file holding this same game (same mode and moves), if any."""
+    key = (record.get("variant"), record.get("moves"), record.get("events"))
+    for path in sorted(saved_game_files(), key=os.path.getmtime, reverse=True)[:40]:
+        old = load_record(path)
+        if old and (old.get("variant"), old.get("moves"), old.get("events")) == key:
+            return path
+    return None
 
 
 def load_record(path):
@@ -5668,9 +5749,10 @@ class ReplayView(Game2P):
     def __init__(self, glyphs, record, path=None):
         super().__init__(glyphs, record["variant"], ELOS[0], 1)
         self.rec, self.path = record, path
+        self.saved_path = path
         self.all_moves = [tuple(m) for m in record["moves"]]
         self.texts = record.get("texts") or self.notation()
-        self.title = "Replay - " + dict(VARIANTS).get(record["variant"], "")
+        self.title = record.get("title") or "Replay - " + dict(VARIANTS).get(record["variant"], "")
         self.idx = 0
         self.scroll = 0
         self.analyzer = None
@@ -5752,7 +5834,8 @@ class ReplayView(Game2P):
         self.scroll = max(0, min(max(0, n_rows - rows_fit), self.scroll - dy))
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Flip board", pygame.Rect(870, 650, 100, 40))] + self.NAV
+        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Flip board", pygame.Rect(870, 650, 100, 40)),
+                ("Rename" if self.saved_path else "Save", pygame.Rect(760, 700, 100, 40))] + self.NAV
 
     def press(self, label):
         jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.all_moves)}
@@ -5791,7 +5874,8 @@ class ReplayView(Game2P):
         px = 760
         pygame.draw.rect(s, PANEL, (px - 10, 0, W - px + 10, H))
         rec = self.rec
-        text(s, self.title, 28 if len(self.title) < 20 else 24, (px, 14))
+        t = self.title if len(self.title) <= 24 else self.title[:23] + "."
+        text(s, t, 28 if len(t) < 20 else 24, (px, 14))
         text(s, "White: " + rec.get("white", "?")[:NAME_MAX], 20, (px, 44), TEXT)
         text(s, "Black: " + rec.get("black", "?")[:NAME_MAX], 20, (px, 64), TEXT)
         text(s, rec.get("result", "")[:30], 18, (px, 86), MUTED)
@@ -5860,6 +5944,7 @@ class Replay4View(SpecGame4P):
 
     def __init__(self, glyphs, record, path=None):
         self.rec, self.path, self.glyphs = record, path, glyphs
+        self.saved_path = path
         self.saved_events = [e for e in record["events"] if isinstance(e, list) and e]   # never modified
         self.idx = 0
         self.setup(0)
@@ -5871,7 +5956,7 @@ class Replay4View(SpecGame4P):
                 "elo": rec.get("elo", 900)}
         events = self.saved_events
         SpecGame4P.__init__(self, self.glyphs, info, pipe_pair()[0])     # a fresh board (and a fresh self.events)
-        self.title = "Replay - " + dict(VARIANTS).get(rec["variant"], "")
+        self.title = (rec.get("title") or "Replay - " + dict(VARIANTS).get(rec["variant"], ""))[:22]
         self.idx = max(0, min(len(events), k))
         self.replay(events[:self.idx], None)
 
@@ -5897,7 +5982,8 @@ class Replay4View(SpecGame4P):
         return True
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40))] + self.NAV
+        return [("Menu", pygame.Rect(760, 650, 100, 40)),
+                ("Rename" if self.saved_path else "Save", pygame.Rect(870, 650, 100, 40))] + self.NAV
 
     def press(self, label):
         jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.saved_events)}
@@ -5913,6 +5999,58 @@ def open_replay(glyphs, rec, path=None):
     if rec.get("kind") == 4 or rec.get("variant") in LAN4_VARIANTS:
         return Replay4View(glyphs, rec, path)
     return ReplayView(glyphs, rec, path)
+
+
+class TextPrompt:
+    """A small modal box for typing a name (saving / renaming a game)."""
+    BOX = pygame.Rect(W // 2 - 280, H // 2 - 95, 560, 190)
+    OK = pygame.Rect(W // 2 + 30, H // 2 + 40, 130, 40)
+    CANCEL = pygame.Rect(W // 2 + 170, H // 2 + 40, 100, 40)
+    MAX = 50
+
+    def __init__(self, title, value, on_ok):
+        self.title, self.value, self.on_ok, self.done = title, value[:self.MAX], on_ok, False
+
+    def finish(self, ok):
+        self.done = True
+        if ok:
+            self.on_ok("".join(ch for ch in self.value if ch.isprintable()).strip())
+
+    def key(self, e):
+        if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.finish(True)
+        elif e.key == pygame.K_ESCAPE:
+            self.finish(False)
+        elif e.key == pygame.K_BACKSPACE:
+            self.value = self.value[:-1]
+        elif e.unicode and e.unicode.isprintable() and len(self.value) < self.MAX:
+            self.value += e.unicode
+
+    def click(self, pos):
+        if self.OK.collidepoint(pos):
+            self.finish(True)
+        elif self.CANCEL.collidepoint(pos):
+            self.finish(False)
+
+    def draw(self, s):
+        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade.fill((0, 0, 0, 140))
+        s.blit(shade, (0, 0))
+        b = self.BOX
+        pygame.draw.rect(s, (30, 28, 26), b, border_radius=14)
+        pygame.draw.rect(s, ACCENT, b, 2, border_radius=14)
+        text(s, self.title, 30, (b.x + 22, b.y + 18), TEXT)
+        r = pygame.Rect(b.x + 22, b.y + 62, b.w - 44, 46)
+        pygame.draw.rect(s, (20, 18, 16), r, border_radius=8)
+        pygame.draw.rect(s, ACCENT, r, 2, border_radius=8)
+        caret = "|" if int(time.time() * 2) % 2 else ""
+        shown = self.value
+        while shown and font(28).size(shown + "|")[0] > r.w - 20:
+            shown = shown[1:]
+        text(s, shown + caret, 28, (r.x + 10, r.y + 12))
+        text(s, "Enter = save   Esc = cancel", 18, (b.x + 22, b.bottom - 40), MUTED)
+        button(s, self.OK, "Save")
+        button(s, self.CANCEL, "Cancel")
 
 
 class SavedGamesScreen:
@@ -5935,7 +6073,8 @@ class SavedGamesScreen:
         out = []
         for k, (path, rec) in enumerate(self.games[start:start + self.PER_PAGE]):
             y = self.ROW_Y + k * self.ROW_H
-            out.append((path, rec, pygame.Rect(80, y, 700, self.ROW_H - 8), pygame.Rect(790, y + 6, 110, 34)))
+            out.append((path, rec, pygame.Rect(80, y, 570, self.ROW_H - 8), pygame.Rect(660, y + 6, 115, 34),
+                        pygame.Rect(785, y + 6, 115, 34)))
         return out
 
     def click(self, pos):
@@ -5947,7 +6086,12 @@ class SavedGamesScreen:
             self.page -= 1
         elif self.NEXT.collidepoint(pos) and self.page < pages - 1:
             self.page += 1
-        for path, rec, row, delete in self.rows():
+        for path, rec, row, rename, delete in self.rows():
+            if rename.collidepoint(pos):
+                self.confirm = None
+                self.app.prompt = TextPrompt("Rename saved game", rec.get("title") or auto_title(rec),
+                                             lambda name, path=path, rec=rec: self.rename(path, rec, name))
+                return
             if delete.collidepoint(pos):
                 if self.confirm == path:                       # second click deletes
                     try:
@@ -5968,26 +6112,34 @@ class SavedGamesScreen:
                 return
         self.confirm = None
 
+    def rename(self, path, rec, name):
+        rec["title"] = name or auto_title(rec)
+        try:
+            write_record(path, rec)
+        except OSError as exc:
+            print("couldn't rename:", exc)
+
     def draw(self, s):
         s.fill(BG)
         text(s, "SAVED GAMES", 64, (W // 2, 50), TEXT, center=True)
         if not self.games:
             text(s, "No saved games yet.", 34, (W // 2, 300), MUTED, center=True)
-            text(s, "Every game is saved here when it ends; 2-player games are analysed when you replay them.", 22,
+            text(s, "Press Save when a game ends (or on a finished tournament match) to keep it here.", 22,
                  (W // 2, 340), MUTED, center=True)
         else:
             text(s, "%d games - click one to replay it (2-player games get every move rated)" % len(self.games), 22,
                  (80, 90), MUTED)
         mouse = pygame.mouse.get_pos()
-        for path, rec, row, delete in self.rows():
+        for path, rec, row, rename, delete in self.rows():
             pygame.draw.rect(s, (44, 42, 39) if row.collidepoint(mouse) else (28, 26, 24), row, border_radius=8)
-            text(s, "%s vs %s" % (rec.get("white", "?")[:14], rec.get("black", "?")[:14]), 24, (row.x + 12, row.y + 4))
+            text(s, (rec.get("title") or auto_title(rec))[:40], 24, (row.x + 12, row.y + 4))
+            button(s, rename, "Rename")
             n_moves = len(rec.get("moves") or [e for e in rec.get("events", []) if e and e[0] == "m"])
             sub = "%s   %s   %s   %d moves%s" % (rec.get("date", ""), dict(VARIANTS).get(rec["variant"], ""),
                                                 rec.get("result", ""), n_moves,
                                                 "" if rec.get("analysis") or rec.get("kind") == 4 else
                                                 "  (not analyzed yet)")
-            text(s, sub[:88], 18, (row.x + 12, row.y + 27), MUTED)
+            text(s, sub[:72], 18, (row.x + 12, row.y + 27), MUTED)
             an = rec.get("analysis") or []
             x = row.right - 12
             for name, col in reversed(REVIEW_CATS):            # blunders / misses / inaccuracies at a glance
@@ -6005,6 +6157,369 @@ class SavedGamesScreen:
             text(s, "Page %d of %d" % (self.page + 1, pages), 22, (480, 696), MUTED, right=True)
             button(s, self.PREV, "Previous", enabled=self.page > 0)
             button(s, self.NEXT, "Next", enabled=self.page < pages - 1)
+        button(s, self.BACK, "Back")
+
+
+# ----------------------------------------------------------------------------
+# Random matches: on the LAN (broadcast, no server) or online (through a matchmaking server)
+# ----------------------------------------------------------------------------
+RANDOM_UDP_PORT = 5556          # LAN: "I'm looking for a random game" announcements
+MATCHMAKER_PORT = 5557          # online: the matchmaking server
+RANDOM_TAG = "pygame-chess-random"
+
+
+def run_matchmaker(port=MATCHMAKER_PORT, stop=None, log=print):
+    """The online matchmaking server: players connect, are paired with someone queuing for the same mode,
+    and from then on the server simply passes each player's messages to the other.  Nobody needs to open a
+    router port except whoever runs this.  Start it with:  python3 chess.py --matchmaker [port]"""
+    lock = threading.Lock()
+    waiting = {}                                  # variant -> client waiting for an opponent
+    clients = set()
+
+    class Client:
+        def __init__(self, sock, addr):
+            self.sock, self.addr, self.partner, self.alive = sock, addr[0], None, True
+            self.name = "Player"
+            self.wlock = threading.Lock()
+
+        def send(self, msg):
+            data = (json.dumps(msg) + "\n").encode("utf-8") if isinstance(msg, dict) else msg
+            try:
+                with self.wlock:
+                    self.sock.sendall(data)
+            except OSError:
+                self.close()
+
+        def close(self):
+            if not self.alive:
+                return
+            self.alive = False
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.sock.close()
+            with lock:
+                clients.discard(self)
+                for v, c in list(waiting.items()):
+                    if c is self:
+                        del waiting[v]
+            if self.partner and self.partner.alive:
+                self.partner.close()
+
+    def serve(c):
+        try:
+            f = c.sock.makefile("rb")
+            hello = json.loads(f.readline() or b"{}")
+            variant = hello.get("variant")
+            if hello.get("type") != "mm_hello" or hello.get("proto") != NET_PROTO:
+                c.send({"type": "mm_error", "text": "different game version - update your game"})
+                return
+            if variant not in LAN_VARIANTS:
+                c.send({"type": "mm_error", "text": "random matches are 2-player only"})
+                return
+            c.name = clean_name(hello.get("name", "")) or "Player"
+            with lock:
+                other = waiting.pop(variant, None)
+                if other is not None and not other.alive:
+                    other = None
+                if other is None:
+                    waiting[variant] = c
+            if other is not None:
+                side = random.choice((1, -1))
+                c.partner, other.partner = other, c
+                c.send({"type": "mm_matched", "side": side, "opp": other.name, "variant": variant})
+                other.send({"type": "mm_matched", "side": -side, "opp": c.name, "variant": variant})
+                log("matched %s and %s (%s)" % (c.name, other.name, variant))
+            else:
+                c.send({"type": "mm_waiting"})
+            for line in f:                         # pass everything (except keep-alives) to the opponent
+                if c.partner is not None and b'"ping"' not in line[:40]:
+                    c.partner.send(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            c.close()
+
+    def pinger():
+        while stop is None or not stop.is_set():
+            time.sleep(4)
+            with lock:
+                now = list(clients)
+            for c in now:
+                c.send({"type": "ping"})
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("", port))
+    srv.listen(16)
+    srv.settimeout(0.5)
+    threading.Thread(target=pinger, daemon=True).start()
+    log("Pygame Chess matchmaking server on port %d - players enter this computer's address" % port)
+    while stop is None or not stop.is_set():
+        try:
+            sock, addr = srv.accept()
+        except socket.timeout:
+            continue
+        except OSError:
+            continue
+        sock.settimeout(None)
+        c = Client(sock, addr)
+        with lock:
+            clients.add(c)
+        threading.Thread(target=serve, args=(c,), daemon=True).start()
+    srv.close()
+
+
+class RandomMatch:
+    """The Random match screen: search the LAN or an online matchmaking server for an opponent."""
+    LAN_BTN = pygame.Rect(600, 196, 300, 50)
+    SERVER_INPUT = pygame.Rect(80, 452, 500, 46)
+    ONLINE_BTN = pygame.Rect(600, 450, 300, 50)
+    BACK = pygame.Rect(80, 680, 200, 50)
+    udp_port = RANDOM_UDP_PORT
+    targets = [("<broadcast>", RANDOM_UDP_PORT)]       # where LAN announcements go (tests point it at loopback)
+
+    def __init__(self, app):
+        self.app = app
+        self.mode = None                  # None | "lan" | "online"
+        self.status, self.status_ok = "", True
+        self.uid = random.getrandbits(48)
+        self.udp, self.seen, self.tried, self.last_sent = None, {}, {}, 0.0
+        self.peer, self.connect_q, self.side = None, queue.Queue(), 1
+        self.server_text = load_settings().get("online_server", "")
+        self.focus = False
+
+    # ---- common
+    def variant(self):
+        return self.app.variant
+
+    def ok_variant(self):
+        return self.app.variant in LAN_VARIANTS
+
+    def say(self, msg, ok=True):
+        self.status, self.status_ok = msg, ok
+
+    def searching_lan(self):
+        """True when an incoming random challenge should be accepted right away."""
+        return self.mode == "lan" and self.peer is None
+
+    def stop(self, msg=""):
+        if self.udp:
+            self.udp.close()
+        if isinstance(self.peer, Peer):
+            self.peer.close()
+        self.udp, self.peer, self.mode, self.seen = None, None, None, {}
+        self.say(msg)
+
+    def begin(self, peer, side, opp, variant):
+        self.peer = None                  # the game owns the connection now
+        self.stop("")
+        game = NetGame2P(self.app.glyphs, variant, side, peer, opp, back_to="random")
+        self.app.inbox.decline_all()
+        self.app.begin_net_game(game)
+
+    # ---- LAN
+    def start_lan(self):
+        if not self.ok_variant():
+            return self.say("Random matches are 2-player only - pick a 2-player mode in the menu.", False)
+        try:
+            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            u.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            u.bind(("", self.udp_port))
+            u.setblocking(False)
+        except OSError as exc:
+            return self.say("Can't search the network (%s)" % (exc.strerror or exc), False)
+        self.app.inbox.open()             # the other player's challenge arrives through the normal listener
+        self.udp, self.mode, self.seen, self.tried, self.last_sent = u, "lan", {}, {}, 0.0
+        self.say("Searching your network for another player...")
+
+    def pump_lan(self):
+        now = time.time()
+        if now - self.last_sent > 1.0:
+            self.last_sent = now
+            msg = json.dumps({"t": RANDOM_TAG, "proto": NET_PROTO, "id": self.uid, "name": my_name(),
+                              "variant": self.variant(), "port": NET_PORT}).encode()
+            for target in self.targets:
+                try:
+                    self.udp.sendto(msg, target)
+                except OSError:
+                    pass
+        while True:
+            try:
+                data, addr = self.udp.recvfrom(2048)
+            except (BlockingIOError, OSError):
+                break
+            try:
+                m = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(m, dict) or m.get("t") != RANDOM_TAG or m.get("id") == self.uid:
+                continue
+            if m.get("proto") == NET_PROTO and m.get("variant") == self.variant() and \
+                    self.app.internet.allows(addr[0]) and isinstance(m.get("port"), int):
+                self.seen[m["id"]] = (addr[0], m["port"], clean_name(m.get("name", "")) or addr[0], now)
+        self.seen = {k: v for k, v in self.seen.items() if now - v[3] < 3.5}
+        n = len(self.seen)
+        if self.peer is None:
+            self.say("Searching your network... %s" % ("%d other player%s searching" % (n, "s" if n > 1 else "")
+                                                       if n else "nobody else is searching yet"))
+            # the player with the lower id sends the challenge, so two searchers never challenge each other
+            for pid, (ip, port, name, _) in sorted(self.seen.items()):
+                if pid > self.uid and now - self.tried.get(pid, 0) > 5:
+                    self.tried[pid] = now
+                    self.side = random.choice((1, -1))
+                    self.peer = "connecting"
+                    self.say("Found %s - starting the game..." % name)
+                    threading.Thread(target=self._connect, args=(ip, port, name), daemon=True).start()
+                    break
+
+    def _connect(self, ip, port, name):
+        try:
+            self.connect_q.put((True, socket.create_connection((ip, port), timeout=5), name))
+        except OSError as exc:
+            self.connect_q.put((False, exc, name))
+
+    # ---- online
+    def start_online(self):
+        if not self.ok_variant():
+            return self.say("Random matches are 2-player only - pick a 2-player mode in the menu.", False)
+        try:
+            host, port = parse_address(self.server_text)
+        except ValueError:
+            host = ""
+        if not host:
+            return self.say("Type the matchmaking server's address first.", False)
+        if port == NET_PORT and ":" not in self.server_text:
+            port = MATCHMAKER_PORT
+        save_settings(online_server=self.server_text.strip())
+        self.mode, self.peer = "online", "connecting"
+        self.say("Connecting to the matchmaking server...")
+        threading.Thread(target=self._connect, args=(host, port, ""), daemon=True).start()
+
+    # ---- per frame
+    def pump(self):
+        while True:
+            try:
+                ok, res, name = self.connect_q.get_nowait()
+            except queue.Empty:
+                break
+            if self.peer != "connecting":           # cancelled meanwhile
+                if ok:
+                    res.close()
+                continue
+            if not ok:
+                self.peer = None
+                if self.mode == "online":
+                    short, why = connect_error(res)
+                    self.mode = None
+                    self.say("Matchmaking server: %s (%s)" % (short, why), False)
+                continue
+            res.settimeout(None)
+            self.peer = Peer(res, res.getpeername())
+            if self.mode == "online":
+                self.peer.send({"type": "mm_hello", "proto": NET_PROTO, "name": my_name(), "variant": self.variant()})
+            else:
+                self.peer.send({"type": "challenge", "proto": NET_PROTO, "name": my_name(), "variant": self.variant(),
+                                "host_side": -self.side, "random": True})
+        if self.mode == "lan" and self.udp:
+            self.pump_lan()
+        p = self.peer
+        while isinstance(p, Peer):
+            msg = p.get()
+            if msg is None:
+                break
+            t = msg.get("type")
+            if self.mode == "online":
+                if t == "mm_waiting":
+                    self.say("Waiting for an opponent on the server...")
+                elif t == "mm_matched" and msg.get("side") in (1, -1):
+                    self.begin(p, msg["side"], clean_name(msg.get("opp", "")) or "Opponent", self.variant())
+                    return
+                elif t == "mm_error":
+                    self.stop("Matchmaking server: %s" % str(msg.get("text", "refused"))[:60])
+                    self.status_ok = False
+                    return
+                elif t == "_closed":
+                    self.stop("Lost the connection to the matchmaking server.")
+                    self.status_ok = False
+                    return
+            else:                                    # LAN: our challenge to another searcher
+                if t == "accept":
+                    self.begin(p, self.side, clean_name(msg.get("name", "")) or p.addr, self.variant())
+                    return
+                if t in ("decline", "_closed"):
+                    p.close()
+                    self.peer = None                 # they found someone else: keep searching
+                    break
+
+    # ---- screen
+    def click(self, pos):
+        if self.BACK.collidepoint(pos):
+            self.stop()
+            self.app.state = "lan"
+            return
+        self.focus = self.SERVER_INPUT.collidepoint(pos) and self.mode is None
+        if self.LAN_BTN.collidepoint(pos):
+            if self.mode == "lan":
+                self.stop("Stopped searching.")
+            elif self.mode is None:
+                self.start_lan()
+        elif self.ONLINE_BTN.collidepoint(pos):
+            if self.mode == "online":
+                self.stop("Left the queue.")
+            elif self.mode is None:
+                self.start_online()
+
+    def key(self, e):
+        if not self.focus or self.mode is not None:
+            return
+        if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            self.start_online()
+        elif e.key == pygame.K_BACKSPACE:
+            self.server_text = self.server_text[:-1]
+        elif e.unicode and e.unicode.isprintable() and not e.unicode.isspace() and len(self.server_text) < 60:
+            self.server_text += e.unicode
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "RANDOM MATCH", 64, (W // 2, 50), TEXT, center=True)
+        label = dict(VARIANTS)[self.app.variant]
+        if self.ok_variant():
+            text(s, "Game: %s, random color  (change the mode in the main menu)" % label, 24, (80, 100), MUTED)
+        else:
+            text(s, "%s is a 4 Player mode - random matches are 2-player only. Pick another mode in the menu."
+                 % label, 22, (80, 100), ERR)
+        # LAN
+        card = pygame.Rect(60, 140, W - 120, 150)
+        pygame.draw.rect(s, (30, 28, 26), card, border_radius=12)
+        text(s, "On your network", 32, (80, 158), TEXT)
+        text(s, "Plays the next person on this network", 22, (80, 196), MUTED)
+        text(s, "who is also searching. No setup needed.", 22, (80, 220), MUTED)
+        button(s, self.LAN_BTN, "Stop searching" if self.mode == "lan" else "Find a LAN opponent",
+               self.mode == "lan", enabled=self.mode in (None, "lan") and self.ok_variant())
+        # online
+        card = pygame.Rect(60, 320, W - 120, 250)
+        pygame.draw.rect(s, (30, 28, 26), card, border_radius=12)
+        text(s, "Online", 32, (80, 338), TEXT)
+        text(s, "Plays a stranger through a matchmaking server. Someone runs", 22, (80, 376), MUTED)
+        text(s, "python3 chess.py --matchmaker  on a computer everyone can reach (port %d)." % MATCHMAKER_PORT, 22,
+             (80, 400), MUTED)
+        text(s, "Matchmaking server address", 20, (80, 430), MUTED)
+        r = self.SERVER_INPUT
+        pygame.draw.rect(s, (24, 22, 20), r, border_radius=8)
+        pygame.draw.rect(s, ACCENT if self.focus else (68, 64, 60), r, 2, border_radius=8)
+        caret = "|" if self.focus and int(time.time() * 2) % 2 else ""
+        if self.server_text or caret:
+            text(s, self.server_text + caret, 28, (r.x + 10, r.y + 12))
+        else:
+            text(s, "e.g. chess.example.com or 203.0.113.5", 26, (r.x + 10, r.y + 12), (100, 96, 90))
+        button(s, self.ONLINE_BTN, "Leave the queue" if self.mode == "online" else "Find an online opponent",
+               self.mode == "online", enabled=self.mode in (None, "online") and self.ok_variant())
+        text(s, "The server passes the moves along, so players don't need to open any ports.", 20, (80, 520), MUTED)
+        if self.status:
+            text(s, self.status[:100], 24, (W // 2, 610), ACCENT if self.status_ok else ERR, center=True)
         button(s, self.BACK, "Back")
 
 
@@ -6056,6 +6571,8 @@ class App:
         self.tclient = None                # tournament we joined
         self.tview = TournamentView(self)
         self.saved_screen = SavedGamesScreen(self)
+        self.random = RandomMatch(self)
+        self.prompt = None                 # a TextPrompt (naming a saved game) drawn over everything
         self.name_edit = None              # the name being typed on the main menu, or None
         self.parked = None                 # your live tournament match while you look at the bracket
         self.inbox.open()                  # challenges can arrive at any time
@@ -6115,18 +6632,52 @@ class App:
         self.drop_parked()
         self.begin_net_game(game)
 
-    def autosave(self, g):
-        """Save a game the moment it ends (2-player and 4 Player; replays themselves aren't saved again)."""
-        if g is None or not g.result or getattr(g, "is_replay", False) or getattr(g, "saved_path", None) is not None:
-            return
-        if not (getattr(g, "moves", None) or getattr(g, "events", None)):
-            g.saved_path = ""
-            return
+    def save_prompt(self, g):
+        """Save (or rename) the game on screen: ask for a name, then write it to Saved games."""
         try:
-            g.saved_path = save_game(game_record(g)) or ""
+            rec = record_for(g)
         except Exception as exc:                 # never let saving break the game
             print("couldn't save the game:", exc)
-            g.saved_path = ""
+            return
+        path = getattr(g, "saved_path", None)
+        current = (load_record(path) or {}).get("title") if path else None
+
+        def ok(name):
+            rec["title"] = name or auto_title(rec)
+            try:
+                if path and os.path.exists(path):
+                    old = load_record(path) or {}
+                    if old.get("analysis") and not rec.get("analysis"):
+                        rec["analysis"] = old["analysis"]
+                    write_record(path, rec)
+                    new = path
+                else:
+                    new = save_game(rec)
+            except OSError as exc:
+                print("couldn't save the game:", exc)
+                return
+            g.saved_path = new
+            if getattr(g, "is_replay", False):
+                g.rec, g.path = rec, new
+                g.title = rec["title"]
+            for an in (getattr(g, "review", None), getattr(g, "analyzer", None)):
+                if an is not None:               # an analysis still running writes its ratings here when done
+                    an.path = new
+        self.prompt = TextPrompt("Rename saved game" if path else "Save game", current or rec.get("title") or
+                                 auto_title(rec), ok)
+
+    def save_record_prompt(self, rec):
+        """Save a record that isn't on screen (a finished tournament match)."""
+        holder = type("Holder", (), {"is_replay": True, "rec": rec, "saved_path": find_saved(rec)})()
+        self.save_prompt(holder)
+
+    def tournament_record(self, rec, action):
+        """A finished tournament match: open its replay, or save it (asking for a name)."""
+        if action == "save":
+            self.save_record_prompt(rec)
+        else:
+            path = find_saved(rec)               # already saved? then the replay shows (and keeps) its ratings
+            self.open_record(load_record(path) or rec if path else rec, path, "tournament")
 
     def open_record(self, rec, path, back_to):
         try:
@@ -6284,13 +6835,19 @@ class App:
             return
         for label, rect in getattr(self.game, "review_buttons", lambda: [])():     # drawn over the board
             if rect.collidepoint(pos):
-                self.game.press(label)
+                if label in ("Save", "Rename"):
+                    self.save_prompt(self.game)
+                else:
+                    self.game.press(label)
                 return
         rv = getattr(self.game, "review", None)
         if rv and self.game.show_review and rv.click(pos):
             return
         for label, rect in self.game.buttons():
             if rect.collidepoint(pos):
+                if label in ("Save", "Rename"):
+                    self.save_prompt(self.game)
+                    return
                 self.game.press(label)
                 if label == "Menu":
                     self.leave_game()
@@ -6307,6 +6864,14 @@ class App:
                     self.internet.close()          # stop forwarding the port on the router
                     pygame.quit()
                     sys.exit()
+                if self.prompt:                         # naming a saved game: it gets the keyboard and mouse
+                    if e.type == pygame.KEYDOWN:
+                        self.prompt.key(e)
+                    elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
+                        self.prompt.click(e.pos)
+                    if self.prompt and self.prompt.done:
+                        self.prompt = None
+                    continue
                 if e.type == pygame.KEYDOWN and self.state == "menu" and self.name_edit is not None:
                     self.name_key(e)
                     continue
@@ -6335,16 +6900,21 @@ class App:
                             self.state = "menu"
                         elif self.state in ("challenges", "tournament", "tsetup", "saved"):
                             self.state = "menu"
+                        elif self.state == "random":
+                            self.random.stop()
+                            self.state = "lan"
                     elif self.state == "lan":
                         self.lobby.key(e)
                     elif self.state == "tsetup":
                         self.td.key(e)
+                    elif self.state == "random":
+                        self.random.key(e)
                 if e.type == pygame.MOUSEBUTTONDOWN:
                     if e.button == 1:
                         if self.state == "game":
                             self.game.plan_clear()          # a left click wipes the planning arrows / marks
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
-                         "saved": self.saved_screen.click,
+                         "saved": self.saved_screen.click, "random": self.random.click,
                          "game": self.game_click, "tournament": self.tview.click,
                          "tsetup": lambda pos: self.td.click(pos)}[self.state](e.pos)
                     elif e.button == 3 and self.state == "game":
@@ -6358,9 +6928,9 @@ class App:
                 self.td.pump()
             if self.tclient:
                 self.tclient.pump()
+            self.random.pump()
             if self.parked:                         # a set-aside tournament match keeps running
                 self.parked.update()
-                self.autosave(self.parked)
                 if getattr(self.parked, "next_game", None):
                     old, self.parked = self.parked, self.parked.next_game
                     self.parked.adopt_spectators(old)
@@ -6374,11 +6944,12 @@ class App:
                 self.td.draw(self.screen)
             elif self.state == "saved":
                 self.saved_screen.draw(self.screen)
+            elif self.state == "random":
+                self.random.draw(self.screen)
             elif self.state == "tournament":
                 self.tview.draw(self.screen)
             else:
                 self.game.update()
-                self.autosave(self.game)                        # saved now; analysed only when reviewed / replayed
                 if getattr(self.game, "next_game", None):       # LAN rematch / re-sync: swap in the new game
                     old, self.game = self.game, self.game.next_game
                     if hasattr(self.game, "adopt_spectators"):
@@ -6407,7 +6978,16 @@ class App:
         if tchat and tchat.away and self.state != "tournament":     # new tournament chat while you're away
             text(self.screen, "Tournament chat: %d new - open the bracket to read" % tchat.away, 18, (22, 3),
                  ACCENT)
+        if self.prompt:
+            self.prompt.draw(self.screen)
 
 
 if __name__ == "__main__":
-    App().run()
+    if "--matchmaker" in sys.argv:                 # run only the online matchmaking server (no window)
+        args = sys.argv[sys.argv.index("--matchmaker") + 1:]
+        try:
+            run_matchmaker(int(args[0]) if args else MATCHMAKER_PORT)
+        except KeyboardInterrupt:
+            pass
+    else:
+        App().run()
