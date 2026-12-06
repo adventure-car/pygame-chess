@@ -1420,17 +1420,66 @@ def classify_move(b, m, budget, last_to=None):
     return "Blunder", loss, best_txt, list(best_m), played
 
 
+def game_names(g):
+    """(white, black) display names for a 2-player game screen."""
+    if hasattr(g, "white"):
+        return g.white, g.black
+    if hasattr(g, "opp_name"):
+        me = my_name()
+        return (me, g.opp_name[:NAME_MAX]) if g.human == 1 else (g.opp_name[:NAME_MAX], me)
+    bot = "Bot %d" % g.elo
+    return (my_name(), bot) if g.human == 1 else (bot, my_name())
+
+
+def game_record(g):
+    """The saved form of a finished game (2-player: moves; 4 Player: events).  No analysis yet."""
+    variant = getattr(g, "variant", None) or {("standard", False): "4p", ("standard", True): "4parmy",
+                                              ("military", False): "4pmil", ("military", True): "4pfull"}[
+        (g.b.layout, bool(g.army))]
+    base = {"version": 2, "date": time.strftime("%Y-%m-%d %H:%M"), "variant": variant}
+    if hasattr(g, "board"):
+        w, b = game_names(g)
+        base.update(kind=2, white=w, black=b, result=g.result or "", moves=[list(m) for m in g.moves],
+                    texts=list(g.log[:len(g.moves)]), analysis=None)
+    else:
+        names = [(g.names[p] if hasattr(g, "names") else None) or PLAYER_NAMES[p] + " bot" for p in range(4)]
+        if 0 <= getattr(g, "human", -1) <= 3:
+            names[g.human] = my_name()
+        base.update(kind=4, teams=g.teams, names=names, elo=g.elo, events=list(g.events),
+                    result=getattr(g, "result_neutral", None) or g.result or "")
+    return base
+
+
+def add_analysis(path, analysis):
+    """Store the ratings in an already saved game.  Returns the path, or None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        rec["analysis"] = analysis
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        os.replace(tmp, path)
+        return path
+    except (OSError, ValueError) as exc:
+        print("couldn't save the analysis:", exc)
+        return None
+
+
 class GameReview:
     """Analyses a finished game in a background thread and draws the review over the board."""
     BOX = pygame.Rect(20, 20, BOARD_PX, BOARD_PX)
     CLOSE = pygame.Rect(20 + BOARD_PX - 170, 20 + BOARD_PX - 54, 150, 40)
     TOTAL_BUDGET = 20.0                    # seconds of analysis for a whole game (roughly)
 
-    def __init__(self, game):
-        self.game = game
-        self.variant = getattr(game, "variant", "normal")
-        self.moves = list(game.moves)
-        self.texts = list(game.log[:len(self.moves)])
+    def __init__(self, owner, variant, moves, texts, names, path=None):
+        """owner: the screen showing it (analysis stops when owner.dead); path: the saved game to add ratings to."""
+        self.game = owner
+        self.variant = variant
+        self.moves = [tuple(m) for m in moves]
+        self.texts = list(texts[:len(self.moves)])
+        self.white, self.black = names
+        self.path = path
         self.results = [None] * len(self.moves)
         self.done, self.finished, self.sel = 0, False, None
         self.saved = None
@@ -1455,12 +1504,8 @@ class GameReview:
             last_to = m[1]
             self.done = i + 1
         self.finished = True
-        if not getattr(self.game, "dead", False):
-            wn, bn = self.names()
-            self.saved = save_game({"version": 1, "date": time.strftime("%Y-%m-%d %H:%M"), "variant": self.variant,
-                                    "white": wn, "black": bn, "result": self.game.result or "",
-                                    "moves": [list(m) for m in self.moves], "texts": self.texts,
-                                    "analysis": [list(r) if r else None for r in self.results]})
+        if self.path and not getattr(self.game, "dead", False):
+            self.saved = add_analysis(self.path, [list(r) if r else None for r in self.results])
 
     def counts(self, side):                                  # side 0 = White (even plies), 1 = Black
         c = {name: 0 for name, _ in REVIEW_CATS}
@@ -1482,14 +1527,7 @@ class GameReview:
         return True
 
     def names(self):
-        g = self.game
-        if hasattr(g, "white"):
-            return g.white, g.black
-        if hasattr(g, "opp_name"):
-            me = my_name()[:12]
-            return (me, g.opp_name[:12]) if g.human == 1 else (g.opp_name[:12], me)
-        bot = "Bot %d" % g.elo
-        return (my_name(), bot) if g.human == 1 else (bot, my_name())
+        return self.white, self.black
 
     def draw(self, s):
         box = self.BOX
@@ -1505,7 +1543,7 @@ class GameReview:
                  center=True)
         else:
             text(s, "%d moves analyzed - click a row to see which moves%s" % (
-                n, "  (saved: replay it from Saved games)" if self.saved else ""), 20, (box.centerx, 92), MUTED,
+                n, "  (replay it from Saved games)" if self.saved else ""), 20, (box.centerx, 92), MUTED,
                 center=True)
         wn, bn = self.names()
         text(s, "White: " + wn, 24, (box.x + 330, 122), TEXT, center=True)
@@ -1907,9 +1945,10 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
         return [("Close review", GameReview.CLOSE)] if self.show_review else [("Review", self.REVIEW_BTN)]
 
     def start_review(self):
-        """Begin analysing the finished game in the background (called as soon as it ends)."""
+        """Analyse the finished game in the background (when Review is pressed)."""
         if self.review is None and self.result and self.moves:
-            self.review = GameReview(self)
+            self.review = GameReview(self, self.variant, self.moves, self.log, game_names(self),
+                                     getattr(self, "saved_path", None))
 
     # panel text (overridden by the LAN game)
     HINT = "Restart for a rematch, or go back to the menu"
@@ -1997,6 +2036,7 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
         self.last = None
         self.result = None
         self.log = []
+        self.events = []                    # every move / resignation, for saving and replays
         self.legal = self.b.legal(0)
         self.pause_until = 0.0
         self.fade = {}
@@ -2086,6 +2126,7 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
     def play(self, m):
         b = self.b
         p = b.turn
+        self.events.append(["m", p, list(m)])
         f, t, fl = m
         pc = b.sq[f]
         items, ghosts, shots, blasts, span = [], [], [], [], 1.0
@@ -2202,6 +2243,7 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
     def resign_seat(self, p):
         if self.result or not self.b.alive[p]:
             return
+        self.events.append(["r", p])
         mover = self.b.turn
         self.b.alive[p] = False
         self.fade[p] = time.time()
@@ -3241,7 +3283,6 @@ class NetGame4P(SpecHostMixin, ChatMixin, Game4P):
 
     def play(self, m):
         mover = self.b.turn
-        self.events.append(["m", mover, list(m)])
         super().play(m)
         if self.replaying:
             return
@@ -3253,7 +3294,6 @@ class NetGame4P(SpecHostMixin, ChatMixin, Game4P):
 
     def resign_seat(self, p):
         if not self.result and self.b.alive[p]:
-            self.events.append(["r", p])
             super().resign_seat(p)
             self.spec_ev(["r", p])
 
@@ -4712,6 +4752,7 @@ class TournamentDirector:
         self.cur_round = -1
         self.dirty = False
         self.chat = TournamentChat(lambda msg: self.post_chat(self.me, msg))
+        self.saved_records = {}            # match id -> (saved path, record) for replays opened here
 
     # ---- setup -------------------------------------------------------------
     def teams(self):
@@ -4975,6 +5016,33 @@ class TournamentDirector:
         self.dirty = True
         self.note(msg)
 
+    def match_record(self, mid):
+        """A finished match as a saved-game record."""
+        m = self.matches[mid] if isinstance(mid, int) and 0 <= mid < len(self.matches) else None
+        if not m or m.status != "done" or m.server is None:
+            return None
+        base = {"version": 2, "date": time.strftime("%Y-%m-%d %H:%M"), "variant": self.v, "tournament": True,
+                "round": m.round + 1}
+        srv = m.server
+        if isinstance(srv, Relay2P):
+            base.update(kind=2, white=srv.name(1), black=srv.name(-1), result=srv.result or m.note,
+                        moves=[ev[1] for ev in srv.events if ev[0] == "m"], analysis=None)
+        else:
+            base.update(kind=4, teams=self.tm, elo=self.elo, events=list(srv.events),
+                        names=[n or PLAYER_NAMES[p] + " bot" for p, n in enumerate(srv.names)],
+                        result=getattr(srv, "result_neutral", None) or srv.result or m.note)
+        return base
+
+    def view_record(self, mid):
+        """The organizer opens a finished match's replay (saved once to Saved games)."""
+        if mid not in self.saved_records:
+            rec = self.match_record(mid)
+            if not rec:
+                return
+            self.saved_records[mid] = (save_game(rec), rec)
+        path, rec = self.saved_records[mid]
+        self.app.open_record(load_record(path) or rec, path, "tournament")
+
     def match_done(self, m, winner_slots, note):
         if m.status == "done":
             return
@@ -4998,6 +5066,10 @@ class TournamentDirector:
                 t = msg.get("type")
                 if t == "t_watch":
                     self.watch(p, msg.get("match"))
+                elif t == "t_record":
+                    rec = self.match_record(msg.get("match"))
+                    if rec:
+                        p.conn.send({"type": "t_record", "match": msg.get("match"), "record": rec})
                 elif t == "t_chat":
                     self.post_chat(p, msg.get("text", ""))
                 elif t == "_closed":
@@ -5185,10 +5257,19 @@ class TournamentClient:
         self.ended = None
         self.chat = TournamentChat(lambda msg: self.conn.send({"type": "t_chat", "text": msg}))
         self.next_at = None
+        self.saved_records = {}
 
     def watch(self, mid):
         if not self.ended:
             self.conn.send({"type": "t_watch", "match": mid})
+
+    def view_record(self, mid):
+        """Replay a finished match: ask the organizer once, then it's in Saved games."""
+        if mid in self.saved_records:
+            path, rec = self.saved_records[mid]
+            self.app.open_record(load_record(path) or rec, path, "tournament")
+        elif not self.ended:
+            self.conn.send({"type": "t_record", "match": mid})
 
     def leave(self):
         self.app.drop_parked()
@@ -5226,6 +5307,12 @@ class TournamentClient:
                 self.pending_spec = vp
             elif t == "t_chat":
                 self.chat.receive(msg.get("who"), msg.get("text", ""), self.app.state == "tournament")
+            elif t == "t_record" and isinstance(msg.get("record"), dict):
+                mid, rec = msg.get("match"), msg["record"]
+                if mid not in self.saved_records:
+                    self.saved_records[mid] = (save_game(rec), rec)
+                path, rec = self.saved_records[mid]
+                self.app.open_record(rec, path, "tournament")
             elif t == "t_end":
                 self.ended = str(msg.get("reason") or "The tournament ended")[:80]
             elif t == "_closed":
@@ -5397,6 +5484,9 @@ class TournamentView:
         if a.parked and not a.parked.result:
             return                           # finish (or return to) your own match first
         for m, rect, _ in self.boxes(st):
+            if m and m["status"] == "done" and rect.collidepoint(pos):
+                (a.td if director else a.tclient).view_record(m["id"])
+                return
             if m and m["status"] == "live" and rect.collidepoint(pos):
                 if director:
                     a.td.watch(a.td.me, m["id"])
@@ -5436,7 +5526,8 @@ class TournamentView:
                                                                b_.midleft], 2)
             for m, rect, rh in boxes:
                 live = m and m["status"] == "live"
-                hover = live and rect.collidepoint(mouse) and not (a.parked and not a.parked.result)
+                hover = m and m["status"] in ("live", "done") and rect.collidepoint(mouse) and \
+                    not (a.parked and not a.parked.result)
                 pygame.draw.rect(s, (44, 42, 39) if hover else (28, 26, 24), rect, border_radius=6)
                 pygame.draw.rect(s, ACCENT if live else (68, 64, 60), rect, 2, border_radius=6)
                 if not m:
@@ -5452,7 +5543,8 @@ class TournamentView:
                 if st["teams"] and len(m["slots"]) == 4:      # pairs are teams
                     yy = rect.y + 4 + 2 * rh - 1
                     pygame.draw.line(s, (68, 64, 60), (rect.x + 6, yy), (rect.right - 6, yy), 1)
-                note = m["note"] if m["status"] == "done" else ("LIVE - click to watch" if hover else m["note"])
+                note = ("Click to replay" if hover else m["note"]) if m["status"] == "done" else \
+                    ("LIVE - click to watch" if hover else m["note"])
                 if note:
                     text(s, note[:int(rect.w / 6.5)], max(12, rh - 3), (rect.x + 8, rect.y + 5 + len(m["slots"]) * rh),
                          ACCENT if live else MUTED)
@@ -5475,11 +5567,19 @@ SAVE_KEEP = 200                     # oldest saved games are removed beyond this
 
 
 def save_game(record):
-    """Write one game (moves + analysis) to saved_games/.  Returns the file path, or None."""
+    """Write one game (moves + analysis) to saved_games/.  Returns the file path, or None.
+    The same game saved twice (e.g. your own tournament match, then its replay) keeps one file."""
     try:
+        key = (record.get("variant"), record.get("moves"), record.get("events"))
+        for path in sorted(saved_game_files(), key=os.path.getmtime, reverse=True)[:15]:
+            old = load_record(path)
+            if old and (old.get("variant"), old.get("moves"), old.get("events")) == key:
+                return path
         os.makedirs(SAVE_DIR, exist_ok=True)
         stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
-        tag = re.sub(r"[^A-Za-z0-9]+", "-", "%s-vs-%s" % (record["white"], record["black"])).strip("-")[:40]
+        who = "%s-vs-%s" % (record["white"], record["black"]) if "white" in record else \
+            "4P-" + "-".join(str(n) for n in record.get("names", []))
+        tag = re.sub(r"[^A-Za-z0-9]+", "-", who).strip("-")[:40]
         path = os.path.join(SAVE_DIR, "%s_%s.json" % (stamp, tag or "game"))
         n = 2
         while os.path.exists(path):
@@ -5503,6 +5603,15 @@ def saved_game_files():
         return []
 
 
+def load_record(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            rec = json.load(f)
+        return rec if isinstance(rec, dict) else None
+    except (OSError, TypeError, ValueError):
+        return None
+
+
 def load_saved_games():
     """Newest first: [(path, record)].  Unreadable files are skipped."""
     out = []
@@ -5510,7 +5619,11 @@ def load_saved_games():
         try:
             with open(path, encoding="utf-8") as f:
                 rec = json.load(f)
-            if isinstance(rec, dict) and rec.get("variant") in LAN_VARIANTS and isinstance(rec.get("moves"), list):
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("variant") in LAN_VARIANTS and isinstance(rec.get("moves"), list):
+                out.append((path, rec))
+            elif rec.get("variant") in LAN4_VARIANTS and isinstance(rec.get("events"), list):
                 out.append((path, rec))
         except (OSError, ValueError):
             continue
@@ -5550,16 +5663,40 @@ class ReplayView(Game2P):
            (">", pygame.Rect(876, 596, 52, 40)), (">|", pygame.Rect(934, 596, 52, 40))]
     LIST_TOP, LIST_BOTTOM, ROW = 296, 586, 21
 
-    def __init__(self, glyphs, record):
+    is_replay = True
+
+    def __init__(self, glyphs, record, path=None):
         super().__init__(glyphs, record["variant"], ELOS[0], 1)
-        self.rec = record
+        self.rec, self.path = record, path
         self.all_moves = [tuple(m) for m in record["moves"]]
-        self.analysis = record.get("analysis") or [None] * len(self.all_moves)
-        self.texts = record.get("texts") or []
+        self.texts = record.get("texts") or self.notation()
         self.title = "Replay - " + dict(VARIANTS).get(record["variant"], "")
         self.idx = 0
         self.scroll = 0
+        self.analyzer = None
+        saved = record.get("analysis")
+        if saved and len(saved) == len(self.all_moves):
+            self.done_analysis = saved
+        else:                              # not analysed yet: do it now, in the background
+            self.done_analysis = None
+            if self.all_moves:
+                self.analyzer = GameReview(object(), record["variant"], self.all_moves, self.texts,
+                                           (record.get("white", "?"), record.get("black", "?")), path)
         self.goto(0)
+
+    @property
+    def analysis(self):
+        if self.done_analysis is not None:
+            return self.done_analysis
+        return self.analyzer.results if self.analyzer else [None] * len(self.all_moves)
+
+    def notation(self):
+        b = self.board_at(0)
+        out = []
+        for m in self.all_moves:
+            out.append(fmt_move(b, m))
+            b.make(m)
+        return out
 
     def board_at(self, k):
         b = Board({"military": "military", "army": "army", "fullarmy": "fullarmy"}.get(self.rec["variant"], "normal"))
@@ -5574,9 +5711,6 @@ class ReplayView(Game2P):
         self.legal, self.sel, self.sel_moves, self.anim = [], None, [], None
         self.last = self.all_moves[self.idx - 1][:2] if self.idx else None
         self.arrows = frozenset()
-        a = self.current()
-        if a and a[0] not in ("Best", "Great", "Brilliant") and len(a) > 3 and a[3]:
-            self.arrows = frozenset({tuple(a[3][:2])})        # the better move, as a blue arrow
         # keep the current move visible in the list
         row = (self.idx - 1) // 2
         rows_fit = (self.LIST_BOTTOM - self.LIST_TOP) // self.ROW
@@ -5632,8 +5766,12 @@ class ReplayView(Game2P):
 
     # drawing
     def draw(self, s):
-        super().draw(s)
         a = self.current()
+        mine = self.arrows
+        if a and a[0] not in ("Best", "Great", "Brilliant") and len(a) > 3 and a[3]:
+            self.arrows = mine | {tuple(a[3][:2])}           # the better move, as a blue arrow
+        super().draw(s)
+        self.arrows = mine
         if a and self.idx:                                     # rating badge on the square the piece went to
             x, y = self.sq_to_xy(self.all_moves[self.idx - 1][1])
             draw_badge(s, a[0], (x + self.cell - self.cell // 6, y + self.cell // 6), max(9, self.cell // 6))
@@ -5671,6 +5809,9 @@ class ReplayView(Game2P):
         text(s, label, 18, (W - 12, bar.y - 1), MUTED, right=True)
         # the current move and its rating
         y = 152
+        an = self.analyzer
+        if an and not an.finished:
+            text(s, "Analyzing %d/%d" % (an.done, len(self.all_moves)), 18, (W - 12, 104), ACCENT, right=True)
         if not self.idx:
             text(s, "Start position - press > or Right", 20, (px, y), MUTED)
         else:
@@ -5709,6 +5850,69 @@ class ReplayView(Game2P):
                 text(s, mv[:10], 18, (r.x + 14, r.y + 2), TEXT)
         for label, rect in self.buttons():
             button(s, rect, label)
+
+
+class Replay4View(SpecGame4P):
+    """Step through a saved 4 Player game (no ratings: there is no 4 Player engine strong enough)."""
+    is_replay = True
+    back_to = "saved"
+    NAV = ReplayView.NAV
+
+    def __init__(self, glyphs, record, path=None):
+        self.rec, self.path, self.glyphs = record, path, glyphs
+        self.saved_events = [e for e in record["events"] if isinstance(e, list) and e]   # never modified
+        self.idx = 0
+        self.setup(0)
+
+    def setup(self, k):
+        """Rebuild the position after the first k events (a fresh board, replayed without animation)."""
+        rec = self.rec
+        info = {"variant": rec["variant"], "teams": rec.get("teams", False), "names": rec.get("names"),
+                "elo": rec.get("elo", 900)}
+        events = self.saved_events
+        SpecGame4P.__init__(self, self.glyphs, info, pipe_pair()[0])     # a fresh board (and a fresh self.events)
+        self.title = "Replay - " + dict(VARIANTS).get(rec["variant"], "")
+        self.idx = max(0, min(len(events), k))
+        self.replay(events[:self.idx], None)
+
+    def goto(self, k):
+        self.setup(k)
+
+    def subtitle(self):
+        return "Move %d of %d  -  %s" % (self.idx, len(self.saved_events), self.rec.get("date", ""))
+
+    def update(self):
+        pass
+
+    def replay_key(self, e):
+        k = {pygame.K_LEFT: -1, pygame.K_RIGHT: 1, pygame.K_UP: -4, pygame.K_DOWN: 4}.get(e.key)
+        if k:
+            self.goto(self.idx + k)
+        elif e.key == pygame.K_HOME:
+            self.goto(0)
+        elif e.key == pygame.K_END:
+            self.goto(len(self.saved_events))
+        else:
+            return False
+        return True
+
+    def buttons(self):
+        return [("Menu", pygame.Rect(760, 650, 100, 40))] + self.NAV
+
+    def press(self, label):
+        jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.saved_events)}
+        if label in jumps:
+            self.goto(jumps[label])
+        return label
+
+    def draw_log(self, s, px, y):
+        self.draw_moves(s, px, y, 590)
+
+
+def open_replay(glyphs, rec, path=None):
+    if rec.get("kind") == 4 or rec.get("variant") in LAN4_VARIANTS:
+        return Replay4View(glyphs, rec, path)
+    return ReplayView(glyphs, rec, path)
 
 
 class SavedGamesScreen:
@@ -5758,7 +5962,7 @@ class SavedGamesScreen:
             if row.collidepoint(pos):
                 self.confirm = None
                 try:
-                    self.app.begin_net_game(ReplayView(self.app.glyphs, rec))
+                    self.app.begin_net_game(open_replay(self.app.glyphs, rec, path))
                 except (KeyError, TypeError, ValueError, IndexError) as exc:
                     print("couldn't open that game:", exc)
                 return
@@ -5769,16 +5973,20 @@ class SavedGamesScreen:
         text(s, "SAVED GAMES", 64, (W // 2, 50), TEXT, center=True)
         if not self.games:
             text(s, "No saved games yet.", 34, (W // 2, 300), MUTED, center=True)
-            text(s, "Every 2-player game is analysed and saved here when it ends.", 24, (W // 2, 340), MUTED,
-                 center=True)
+            text(s, "Every game is saved here when it ends; 2-player games are analysed when you replay them.", 22,
+                 (W // 2, 340), MUTED, center=True)
         else:
-            text(s, "%d games - click one to replay it with every move rated" % len(self.games), 22, (80, 90), MUTED)
+            text(s, "%d games - click one to replay it (2-player games get every move rated)" % len(self.games), 22,
+                 (80, 90), MUTED)
         mouse = pygame.mouse.get_pos()
         for path, rec, row, delete in self.rows():
             pygame.draw.rect(s, (44, 42, 39) if row.collidepoint(mouse) else (28, 26, 24), row, border_radius=8)
             text(s, "%s vs %s" % (rec.get("white", "?")[:14], rec.get("black", "?")[:14]), 24, (row.x + 12, row.y + 4))
-            sub = "%s   %s   %s   %d moves" % (rec.get("date", ""), dict(VARIANTS).get(rec["variant"], ""),
-                                              rec.get("result", ""), len(rec["moves"]))
+            n_moves = len(rec.get("moves") or [e for e in rec.get("events", []) if e and e[0] == "m"])
+            sub = "%s   %s   %s   %d moves%s" % (rec.get("date", ""), dict(VARIANTS).get(rec["variant"], ""),
+                                                rec.get("result", ""), n_moves,
+                                                "" if rec.get("analysis") or rec.get("kind") == 4 else
+                                                "  (not analyzed yet)")
             text(s, sub[:88], 18, (row.x + 12, row.y + 27), MUTED)
             an = rec.get("analysis") or []
             x = row.right - 12
@@ -5906,6 +6114,28 @@ class App:
                 old.close()
         self.drop_parked()
         self.begin_net_game(game)
+
+    def autosave(self, g):
+        """Save a game the moment it ends (2-player and 4 Player; replays themselves aren't saved again)."""
+        if g is None or not g.result or getattr(g, "is_replay", False) or getattr(g, "saved_path", None) is not None:
+            return
+        if not (getattr(g, "moves", None) or getattr(g, "events", None)):
+            g.saved_path = ""
+            return
+        try:
+            g.saved_path = save_game(game_record(g)) or ""
+        except Exception as exc:                 # never let saving break the game
+            print("couldn't save the game:", exc)
+            g.saved_path = ""
+
+    def open_record(self, rec, path, back_to):
+        try:
+            view = open_replay(self.glyphs, rec, path)
+        except (KeyError, TypeError, ValueError, IndexError) as exc:
+            print("couldn't open that game:", exc)
+            return
+        view.back_to = back_to
+        self.switch_game(view)
 
     def drop_parked(self):
         if self.parked:
@@ -6130,6 +6360,7 @@ class App:
                 self.tclient.pump()
             if self.parked:                         # a set-aside tournament match keeps running
                 self.parked.update()
+                self.autosave(self.parked)
                 if getattr(self.parked, "next_game", None):
                     old, self.parked = self.parked, self.parked.next_game
                     self.parked.adopt_spectators(old)
@@ -6147,8 +6378,7 @@ class App:
                 self.tview.draw(self.screen)
             else:
                 self.game.update()
-                if hasattr(self.game, "start_review") and self.game.result:
-                    self.game.start_review()                    # analyse in the background while you look
+                self.autosave(self.game)                        # saved now; analysed only when reviewed / replayed
                 if getattr(self.game, "next_game", None):       # LAN rematch / re-sync: swap in the new game
                     old, self.game = self.game, self.game.next_game
                     if hasattr(self.game, "adopt_spectators"):
