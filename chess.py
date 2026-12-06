@@ -12,6 +12,7 @@ import json
 import queue
 import socket
 import atexit
+import math
 import ipaddress
 import urllib.error
 import urllib.parse
@@ -1362,7 +1363,7 @@ def fmt_move(b, m):
 
 
 def classify_move(b, m, budget, last_to=None):
-    """Return (category, centipawns lost, best move text) for move m played in position b."""
+    """Return (category, centipawns lost, best move text, best move, score after the move for the mover)."""
     vals = ARMY_VALS if b.army else VALS
     start = time.time()
     scores = root_scores(b, 1, float("inf"))                 # always have an answer...
@@ -1405,18 +1406,18 @@ def classify_move(b, m, budget, last_to=None):
             b.unmake(u)
             sacrifice = attacked and (not defended or vals[piece] >= 500)
         if n > 1 and sacrifice and loss <= 25 and played >= -50 and best < 700:
-            return "Brilliant", loss, best_txt
+            return "Brilliant", loss, best_txt, list(best_m), played
         recapture = last_to is not None and t == last_to
         if n > 1 and best - second >= 150 and -300 < best < 600 and not recapture:
-            return "Great", loss, best_txt                   # the only good move, and you found it
-        return "Best", loss, best_txt
+            return "Great", loss, best_txt, list(best_m), played                   # the only good move, and you found it
+        return "Best", loss, best_txt, list(best_m), played
     if loss <= 50:
-        return "Good", loss, best_txt
+        return "Good", loss, best_txt, list(best_m), played
     if best >= 200 and played > -150 and loss >= 150:
-        return "Miss", loss, best_txt                        # a winning chance was there and slipped away
+        return "Miss", loss, best_txt, list(best_m), played                        # a winning chance was there and slipped away
     if loss <= 200:
-        return "Inaccuracy", loss, best_txt
-    return "Blunder", loss, best_txt
+        return "Inaccuracy", loss, best_txt, list(best_m), played
+    return "Blunder", loss, best_txt, list(best_m), played
 
 
 class GameReview:
@@ -1432,6 +1433,7 @@ class GameReview:
         self.texts = list(game.log[:len(self.moves)])
         self.results = [None] * len(self.moves)
         self.done, self.finished, self.sel = 0, False, None
+        self.saved = None
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
@@ -1453,6 +1455,12 @@ class GameReview:
             last_to = m[1]
             self.done = i + 1
         self.finished = True
+        if not getattr(self.game, "dead", False):
+            wn, bn = self.names()
+            self.saved = save_game({"version": 1, "date": time.strftime("%Y-%m-%d %H:%M"), "variant": self.variant,
+                                    "white": wn, "black": bn, "result": self.game.result or "",
+                                    "moves": [list(m) for m in self.moves], "texts": self.texts,
+                                    "analysis": [list(r) if r else None for r in self.results]})
 
     def counts(self, side):                                  # side 0 = White (even plies), 1 = Black
         c = {name: 0 for name, _ in REVIEW_CATS}
@@ -1480,7 +1488,8 @@ class GameReview:
         if hasattr(g, "opp_name"):
             me = my_name()[:12]
             return (me, g.opp_name[:12]) if g.human == 1 else (g.opp_name[:12], me)
-        return ("You", "Bot") if g.human == 1 else ("Bot", "You")
+        bot = "Bot %d" % g.elo
+        return (my_name(), bot) if g.human == 1 else (bot, my_name())
 
     def draw(self, s):
         box = self.BOX
@@ -1495,8 +1504,9 @@ class GameReview:
             text(s, "Analyzing move %d of %d..." % (min(self.done + 1, n), n), 20, (box.centerx, 100), MUTED,
                  center=True)
         else:
-            text(s, "%d moves analyzed - click a row to see which moves" % n, 20, (box.centerx, 92), MUTED,
-                 center=True)
+            text(s, "%d moves analyzed - click a row to see which moves%s" % (
+                n, "  (saved: replay it from Saved games)" if self.saved else ""), 20, (box.centerx, 92), MUTED,
+                center=True)
         wn, bn = self.names()
         text(s, "White: " + wn, 24, (box.x + 330, 122), TEXT, center=True)
         text(s, "Black: " + bn, 24, (box.x + 560, 122), TEXT, center=True)
@@ -1522,7 +1532,7 @@ class GameReview:
             text(s, "White" if side == 0 else "Black", 22, (x, y), MUTED)
             yy, shown = y + 24, 0
             items = [(i, r) for i, r in enumerate(self.results) if r and r[0] == self.sel and i % 2 == side]
-            for i, (cat, loss, best_txt) in items:
+            for i, (cat, loss, best_txt) in ((i, r[:3]) for i, r in items):
                 if yy > box.bottom - 72:
                     text(s, "+%d more" % (len(items) - shown), 18, (x, yy), MUTED)
                     break
@@ -3654,11 +3664,33 @@ def valid_challenge(msg):
         and msg["seat"] != msg["host_seat"]
 
 
-def my_name():
+NAME_MAX = 16
+_player_name = None                       # loaded from chess_settings.json the first time it's needed
+
+
+def clean_name(n):
+    return "".join(ch for ch in str(n) if ch.isprintable()).strip()[:NAME_MAX]
+
+
+def computer_name():
     try:
-        return socket.gethostname()[:20] or "Player"
+        return socket.gethostname()[:NAME_MAX] or "Player"
     except OSError:
         return "Player"
+
+
+def my_name():
+    """The name other players see: the one set on the main menu, else this computer's name."""
+    global _player_name
+    if _player_name is None:
+        _player_name = clean_name(load_settings().get("player_name", ""))
+    return _player_name or computer_name()
+
+
+def set_player_name(n):
+    global _player_name
+    _player_name = clean_name(n)
+    save_settings(player_name=_player_name)
 
 
 ERR = (220, 120, 90)
@@ -3682,6 +3714,7 @@ class Slot:
 
 class Lobby:
     """The LAN Play screen: type up to 1 (2-player) or 3 (4 Player) IP addresses and send challenges."""
+    name = property(lambda self: my_name())     # the name other players see
     INPUT_X, INPUT_W = 250, 380
     CHALLENGE = pygame.Rect(250, 470, 190, 50)
     CANCEL = pygame.Rect(460, 470, 170, 50)
@@ -3701,7 +3734,6 @@ class Lobby:
         self.c_variant, self.c_teams, self.c_side, self.c_seat = None, False, 1, 0
         self.status, self.status_color = "", MUTED
         self.connect_q = queue.Queue()
-        self.name = my_name()
 
     def say(self, msg, color=MUTED):
         self.status, self.status_color = msg, color
@@ -4064,6 +4096,7 @@ class Lobby:
 
 class Inbox:
     """Listens for challenges all the time and collects them for the Challenges screen."""
+    name = property(lambda self: my_name())     # the name other players see
     MAX = 6
     ROW_Y, ROW_H = 165, 74
     BACK = pygame.Rect(80, 680, 200, 50)
@@ -4079,7 +4112,6 @@ class Inbox:
         self.myip = local_ip()
         self.other_ips = []
         self.unseen = 0
-        self.name = my_name()
 
     def open(self):
         self.myip = local_ip()
@@ -4707,6 +4739,7 @@ class TournamentDirector:
     BACK = pygame.Rect(80, 680, 200, 50)
 
     def begin_invites(self):
+        self.me.name = my_name()
         n = self.n_players()
         self.v, self.tm, self.elo = self.app.variant, self.teams(), self.app.elo
         self.invites = {}
@@ -5435,6 +5468,339 @@ class TournamentView:
 
 
 # ----------------------------------------------------------------------------
+# Saved games: every reviewed 2-player game is saved, then can be replayed move by move
+# ----------------------------------------------------------------------------
+SAVE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "saved_games")
+SAVE_KEEP = 200                     # oldest saved games are removed beyond this many
+
+
+def save_game(record):
+    """Write one game (moves + analysis) to saved_games/.  Returns the file path, or None."""
+    try:
+        os.makedirs(SAVE_DIR, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
+        tag = re.sub(r"[^A-Za-z0-9]+", "-", "%s-vs-%s" % (record["white"], record["black"])).strip("-")[:40]
+        path = os.path.join(SAVE_DIR, "%s_%s.json" % (stamp, tag or "game"))
+        n = 2
+        while os.path.exists(path):
+            path = os.path.join(SAVE_DIR, "%s_%s_%d.json" % (stamp, tag or "game", n))
+            n += 1
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        old = sorted(saved_game_files(), key=os.path.getmtime)
+        for extra in old[:max(0, len(old) - SAVE_KEEP)]:
+            os.remove(extra)
+        return path
+    except (OSError, TypeError, ValueError) as exc:
+        print("couldn't save the game:", exc)
+        return None
+
+
+def saved_game_files():
+    try:
+        return [os.path.join(SAVE_DIR, n) for n in os.listdir(SAVE_DIR) if n.endswith(".json")]
+    except OSError:
+        return []
+
+
+def load_saved_games():
+    """Newest first: [(path, record)].  Unreadable files are skipped."""
+    out = []
+    for path in sorted(saved_game_files(), key=os.path.getmtime, reverse=True):
+        try:
+            with open(path, encoding="utf-8") as f:
+                rec = json.load(f)
+            if isinstance(rec, dict) and rec.get("variant") in LAN_VARIANTS and isinstance(rec.get("moves"), list):
+                out.append((path, rec))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def draw_badge(s, cat, center, r):
+    """The little rating icon chess.com-style: a colored disc with a symbol."""
+    col = REVIEW_COLOR[cat]
+    x, y = center
+    pygame.draw.circle(s, (20, 20, 20), (x, y), r + 2)
+    pygame.draw.circle(s, col, (x, y), r)
+    w = max(2, r // 4)
+    if cat == "Best":                                     # a star
+        pts = []
+        for k in range(10):
+            a = -math.pi / 2 + k * math.pi / 5
+            rr = r * (0.72 if k % 2 == 0 else 0.3)
+            pts.append((x + rr * math.cos(a), y + rr * math.sin(a)))
+        pygame.draw.polygon(s, (255, 255, 255), pts)
+    elif cat == "Good":                                   # a check mark
+        pygame.draw.lines(s, (255, 255, 255), False, [(x - r * .45, y), (x - r * .1, y + r * .4),
+                                                      (x + r * .5, y - r * .4)], w)
+    elif cat == "Miss":                                   # a cross
+        pygame.draw.line(s, (255, 255, 255), (x - r * .4, y - r * .4), (x + r * .4, y + r * .4), w)
+        pygame.draw.line(s, (255, 255, 255), (x - r * .4, y + r * .4), (x + r * .4, y - r * .4), w)
+    else:
+        sym = {"Brilliant": "!!", "Great": "!", "Inaccuracy": "?!", "Blunder": "??"}[cat]
+        text(s, sym, int(r * 1.5), (x, y + 1), (255, 255, 255), center=True)
+
+
+class ReplayView(Game2P):
+    """Step through a saved game: every move with its rating, the better move as an arrow, an eval bar."""
+    back_to = "saved"
+    ARROW_COL = (80, 140, 230, 175)
+    NAV = [("|<", pygame.Rect(760, 596, 52, 40)), ("<", pygame.Rect(818, 596, 52, 40)),
+           (">", pygame.Rect(876, 596, 52, 40)), (">|", pygame.Rect(934, 596, 52, 40))]
+    LIST_TOP, LIST_BOTTOM, ROW = 296, 586, 21
+
+    def __init__(self, glyphs, record):
+        super().__init__(glyphs, record["variant"], ELOS[0], 1)
+        self.rec = record
+        self.all_moves = [tuple(m) for m in record["moves"]]
+        self.analysis = record.get("analysis") or [None] * len(self.all_moves)
+        self.texts = record.get("texts") or []
+        self.title = "Replay - " + dict(VARIANTS).get(record["variant"], "")
+        self.idx = 0
+        self.scroll = 0
+        self.goto(0)
+
+    def board_at(self, k):
+        b = Board({"military": "military", "army": "army", "fullarmy": "fullarmy"}.get(self.rec["variant"], "normal"))
+        for m in self.all_moves[:k]:
+            b.make(m)
+            b.history.append(b.key())
+        return b
+
+    def goto(self, k):
+        self.idx = max(0, min(len(self.all_moves), k))
+        self.board = self.board_at(self.idx)
+        self.legal, self.sel, self.sel_moves, self.anim = [], None, [], None
+        self.last = self.all_moves[self.idx - 1][:2] if self.idx else None
+        self.arrows = frozenset()
+        a = self.current()
+        if a and a[0] not in ("Best", "Great", "Brilliant") and len(a) > 3 and a[3]:
+            self.arrows = frozenset({tuple(a[3][:2])})        # the better move, as a blue arrow
+        # keep the current move visible in the list
+        row = (self.idx - 1) // 2
+        rows_fit = (self.LIST_BOTTOM - self.LIST_TOP) // self.ROW
+        if row < self.scroll:
+            self.scroll = max(0, row)
+        elif row >= self.scroll + rows_fit:
+            self.scroll = row - rows_fit + 1
+
+    def current(self):
+        return self.analysis[self.idx - 1] if 0 < self.idx <= len(self.analysis) else None
+
+    def plan_clear(self):                                     # left clicks don't wipe the best-move arrow
+        self.marks, self.rdrag = frozenset(), None
+
+    # input
+    def replay_key(self, e):
+        k = {pygame.K_LEFT: -1, pygame.K_RIGHT: 1, pygame.K_UP: -2, pygame.K_DOWN: 2}.get(e.key)
+        if k:
+            self.goto(self.idx + k)
+            return True
+        if e.key == pygame.K_HOME:
+            self.goto(0)
+            return True
+        if e.key == pygame.K_END:
+            self.goto(len(self.all_moves))
+            return True
+        return False
+
+    def click(self, pos):
+        for i, (rect_w, rect_b) in self.list_rects():
+            for k, r in ((2 * i + 1, rect_w), (2 * i + 2, rect_b)):
+                if r and r.collidepoint(pos):
+                    self.goto(k)
+                    return
+
+    def wheel(self, dy):
+        n_rows = (len(self.all_moves) + 1) // 2
+        rows_fit = (self.LIST_BOTTOM - self.LIST_TOP) // self.ROW
+        self.scroll = max(0, min(max(0, n_rows - rows_fit), self.scroll - dy))
+
+    def buttons(self):
+        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Flip board", pygame.Rect(870, 650, 100, 40))] + self.NAV
+
+    def press(self, label):
+        jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.all_moves)}
+        if label in jumps:
+            self.goto(jumps[label])
+            return label
+        return super().press(label)
+
+    def update(self):
+        pass
+
+    # drawing
+    def draw(self, s):
+        super().draw(s)
+        a = self.current()
+        if a and self.idx:                                     # rating badge on the square the piece went to
+            x, y = self.sq_to_xy(self.all_moves[self.idx - 1][1])
+            draw_badge(s, a[0], (x + self.cell - self.cell // 6, y + self.cell // 6), max(9, self.cell // 6))
+
+    def list_rects(self):
+        out = []
+        rows_fit = (self.LIST_BOTTOM - self.LIST_TOP) // self.ROW
+        n = len(self.all_moves)
+        for i in range(self.scroll, min((n + 1) // 2, self.scroll + rows_fit)):
+            y = self.LIST_TOP + (i - self.scroll) * self.ROW
+            w = pygame.Rect(790, y, 96, self.ROW)
+            b = pygame.Rect(890, y, 96, self.ROW) if 2 * i + 1 < n else None
+            out.append((i, (w, b)))
+        return out
+
+    def draw_panel(self, s):
+        px = 760
+        pygame.draw.rect(s, PANEL, (px - 10, 0, W - px + 10, H))
+        rec = self.rec
+        text(s, self.title, 28 if len(self.title) < 20 else 24, (px, 14))
+        text(s, "White: " + rec.get("white", "?")[:NAME_MAX], 20, (px, 44), TEXT)
+        text(s, "Black: " + rec.get("black", "?")[:NAME_MAX], 20, (px, 64), TEXT)
+        text(s, rec.get("result", "")[:30], 18, (px, 86), MUTED)
+        text(s, rec.get("date", ""), 18, (px, 104), MUTED)
+        # evaluation bar (White's view), from the score after the current move
+        a = self.current()
+        ev = 0
+        if a and len(a) > 4:
+            ev = a[4] if (self.idx - 1) % 2 == 0 else -a[4]
+        frac = 0.5 + max(-1000, min(1000, ev)) / 2000
+        bar = pygame.Rect(px, 128, 180, 14)
+        pygame.draw.rect(s, (30, 30, 30), bar, border_radius=4)
+        pygame.draw.rect(s, (240, 240, 235), (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=4)
+        label = (("+M" if ev > 0 else "-M") if abs(ev) >= CLAMP else "%+.1f" % (ev / 100)) if self.idx else "0.0"
+        text(s, label, 18, (W - 12, bar.y - 1), MUTED, right=True)
+        # the current move and its rating
+        y = 152
+        if not self.idx:
+            text(s, "Start position - press > or Right", 20, (px, y), MUTED)
+        else:
+            mv = self.texts[self.idx - 1] if self.idx - 1 < len(self.texts) else ""
+            num = "%d%s %s" % ((self.idx + 1) // 2, "." if self.idx % 2 else "...", mv)
+            text(s, num, 24, (px, y), TEXT)
+            if a:
+                draw_badge(s, a[0], (px + 10, y + 38), 10)
+                text(s, a[0], 24, (px + 26, y + 28), REVIEW_COLOR[a[0]])
+                if a[0] not in ("Best", "Great", "Brilliant"):
+                    text(s, "best was %s (-%.1f)" % (a[2], a[1] / 100), 19, (px, y + 56), MUTED)
+        # rating counts for both sides
+        y = 234
+        for side, who in ((0, rec.get("white", "White")), (1, rec.get("black", "Black"))):
+            x = px
+            text(s, ("W " if side == 0 else "B "), 18, (x, y + side * 22), MUTED)
+            x += 18
+            for name, col in REVIEW_CATS:
+                c = sum(1 for i in range(side, len(self.analysis), 2)
+                        if self.analysis[i] and self.analysis[i][0] == name)
+                pygame.draw.circle(s, col, (x + 6, y + side * 22 + 8), 6)
+                text(s, str(c), 18, (x + 14, y + side * 22), TEXT if c else MUTED)
+                x += 30
+        # move list with rating dots
+        for i, (rw, rb) in self.list_rects():
+            text(s, "%d." % (i + 1), 18, (px, rw.y + 2), MUTED)
+            for k, r in ((2 * i + 1, rw), (2 * i + 2, rb)):
+                if not r:
+                    continue
+                if k == self.idx:
+                    pygame.draw.rect(s, (70, 66, 60), r, border_radius=4)
+                an = self.analysis[k - 1] if k - 1 < len(self.analysis) else None
+                if an:
+                    pygame.draw.circle(s, REVIEW_COLOR[an[0]], (r.x + 6, r.centery), 5)
+                mv = self.texts[k - 1] if k - 1 < len(self.texts) else ""
+                text(s, mv[:10], 18, (r.x + 14, r.y + 2), TEXT)
+        for label, rect in self.buttons():
+            button(s, rect, label)
+
+
+class SavedGamesScreen:
+    """The list of saved games (main menu > Saved games)."""
+    ROW_Y, ROW_H, PER_PAGE = 120, 54, 9
+    BACK = pygame.Rect(80, 680, 200, 50)
+    PREV = pygame.Rect(560, 680, 160, 50)
+    NEXT = pygame.Rect(740, 680, 160, 50)
+
+    def __init__(self, app):
+        self.app = app
+        self.games, self.page, self.confirm = [], 0, None
+
+    def open(self):
+        self.games, self.page, self.confirm = load_saved_games(), 0, None
+        self.app.state = "saved"
+
+    def rows(self):
+        start = self.page * self.PER_PAGE
+        out = []
+        for k, (path, rec) in enumerate(self.games[start:start + self.PER_PAGE]):
+            y = self.ROW_Y + k * self.ROW_H
+            out.append((path, rec, pygame.Rect(80, y, 700, self.ROW_H - 8), pygame.Rect(790, y + 6, 110, 34)))
+        return out
+
+    def click(self, pos):
+        if self.BACK.collidepoint(pos):
+            self.app.state = "menu"
+            return
+        pages = max(1, (len(self.games) + self.PER_PAGE - 1) // self.PER_PAGE)
+        if self.PREV.collidepoint(pos) and self.page > 0:
+            self.page -= 1
+        elif self.NEXT.collidepoint(pos) and self.page < pages - 1:
+            self.page += 1
+        for path, rec, row, delete in self.rows():
+            if delete.collidepoint(pos):
+                if self.confirm == path:                       # second click deletes
+                    try:
+                        os.remove(path)
+                    except OSError:
+                        pass
+                    self.games = [g for g in self.games if g[0] != path]
+                    self.confirm = None
+                else:
+                    self.confirm = path
+                return
+            if row.collidepoint(pos):
+                self.confirm = None
+                try:
+                    self.app.begin_net_game(ReplayView(self.app.glyphs, rec))
+                except (KeyError, TypeError, ValueError, IndexError) as exc:
+                    print("couldn't open that game:", exc)
+                return
+        self.confirm = None
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "SAVED GAMES", 64, (W // 2, 50), TEXT, center=True)
+        if not self.games:
+            text(s, "No saved games yet.", 34, (W // 2, 300), MUTED, center=True)
+            text(s, "Every 2-player game is analysed and saved here when it ends.", 24, (W // 2, 340), MUTED,
+                 center=True)
+        else:
+            text(s, "%d games - click one to replay it with every move rated" % len(self.games), 22, (80, 90), MUTED)
+        mouse = pygame.mouse.get_pos()
+        for path, rec, row, delete in self.rows():
+            pygame.draw.rect(s, (44, 42, 39) if row.collidepoint(mouse) else (28, 26, 24), row, border_radius=8)
+            text(s, "%s vs %s" % (rec.get("white", "?")[:14], rec.get("black", "?")[:14]), 24, (row.x + 12, row.y + 4))
+            sub = "%s   %s   %s   %d moves" % (rec.get("date", ""), dict(VARIANTS).get(rec["variant"], ""),
+                                              rec.get("result", ""), len(rec["moves"]))
+            text(s, sub[:88], 18, (row.x + 12, row.y + 27), MUTED)
+            an = rec.get("analysis") or []
+            x = row.right - 12
+            for name, col in reversed(REVIEW_CATS):            # blunders / misses / inaccuracies at a glance
+                if name not in ("Blunder", "Miss", "Inaccuracy", "Brilliant"):
+                    continue
+                c = sum(1 for a in an if a and a[0] == name)
+                if c:
+                    r = text(s, str(c), 20, (x, row.y + 6), col, right=True)
+                    x = r.x - 22
+                    draw_badge(s, name, (x + 10, row.y + 15), 8)
+                    x -= 8
+            button(s, delete, "Delete?" if self.confirm == path else "Delete", self.confirm == path)
+        pages = max(1, (len(self.games) + self.PER_PAGE - 1) // self.PER_PAGE)
+        if pages > 1:
+            text(s, "Page %d of %d" % (self.page + 1, pages), 22, (480, 696), MUTED, right=True)
+            button(s, self.PREV, "Previous", enabled=self.page > 0)
+            button(s, self.NEXT, "Next", enabled=self.page < pages - 1)
+        button(s, self.BACK, "Back")
+
+
+# ----------------------------------------------------------------------------
 # App / menu
 # ----------------------------------------------------------------------------
 # Display names.  The internal keys stay as they were (they are part of the LAN protocol):
@@ -5481,6 +5847,8 @@ class App:
         self.td = None                     # tournament we organize
         self.tclient = None                # tournament we joined
         self.tview = TournamentView(self)
+        self.saved_screen = SavedGamesScreen(self)
+        self.name_edit = None              # the name being typed on the main menu, or None
         self.parked = None                 # your live tournament match while you look at the bracket
         self.inbox.open()                  # challenges can arrive at any time
         pygame.key.set_repeat(400, 35)     # hold a key to repeat it (text boxes)
@@ -5518,6 +5886,8 @@ class App:
         self.state = "lan"
 
     TOURN_RECT = pygame.Rect(80, 672, 190, 46)
+    NAME_RECT = pygame.Rect(20, 16, 250, 40)
+    SAVED_RECT = pygame.Rect(W - 230, 64, 210, 40)
 
     def open_tournament(self):
         if self.tclient:
@@ -5568,7 +5938,18 @@ class App:
             self.state = self.game.back_to
             self.lobby.say("")
         else:
-            self.state = "menu"
+            self.state = getattr(self.game, "back_to", "menu")      # a replay goes back to Saved games
+
+    def name_key(self, e):
+        if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+            set_player_name(self.name_edit)
+            self.name_edit = None
+        elif e.key == pygame.K_ESCAPE:
+            self.name_edit = None
+        elif e.key == pygame.K_BACKSPACE:
+            self.name_edit = self.name_edit[:-1]
+        elif e.unicode and e.unicode.isprintable() and len(self.name_edit) < NAME_MAX:
+            self.name_edit += e.unicode
 
     def menu_layout(self):
         items = []
@@ -5591,6 +5972,16 @@ class App:
         s.fill(BG)
         text(s, "PYGAME CHESS", 72, (W // 2, 60), TEXT, center=True)
         button(s, self.FS_RECT, "Fullscreen (F11)", self.is_fullscreen())
+        button(s, self.SAVED_RECT, "Saved games")
+        if self.name_edit is None:
+            button(s, self.NAME_RECT, "Name: " + my_name())
+        else:                              # typing a new name
+            r = self.NAME_RECT
+            pygame.draw.rect(s, (24, 22, 20), r, border_radius=8)
+            pygame.draw.rect(s, ACCENT, r, 2, border_radius=8)
+            caret = "|" if int(time.time() * 2) % 2 else ""
+            text(s, self.name_edit + caret, 26, (r.x + 10, r.y + 10))
+            text(s, "Enter = save, Esc = cancel", 16, (r.x, r.bottom + 4), MUTED)
         text(s, "Variant", 28, (80, 84), MUTED)
         text(s, "Bot strength (Elo, approximate)", 28, (80, 288), MUTED)
         if is4(self.variant):
@@ -5619,6 +6010,17 @@ class App:
         self.inbox.draw_button(s, self.INBOX_RECT)
 
     def menu_click(self, pos):
+        if self.NAME_RECT.collidepoint(pos):
+            if self.name_edit is None:
+                my_name()
+                self.name_edit = _player_name or ""
+            return
+        if self.name_edit is not None:     # clicking elsewhere saves the name
+            set_player_name(self.name_edit)
+            self.name_edit = None
+        if self.SAVED_RECT.collidepoint(pos):
+            self.saved_screen.open()
+            return
         if self.FS_RECT.collidepoint(pos):
             self.toggle_fullscreen()
             return
@@ -5675,6 +6077,14 @@ class App:
                     self.internet.close()          # stop forwarding the port on the router
                     pygame.quit()
                     sys.exit()
+                if e.type == pygame.KEYDOWN and self.state == "menu" and self.name_edit is not None:
+                    self.name_key(e)
+                    continue
+                if e.type == pygame.KEYDOWN and self.state == "game" and hasattr(self.game, "replay_key") \
+                        and self.game.replay_key(e):
+                    continue
+                if e.type == pygame.MOUSEWHEEL and self.state == "game" and hasattr(self.game, "wheel"):
+                    self.game.wheel(e.y)
                 if e.type == pygame.KEYDOWN and self.state == "tournament" and self.tview.chat() \
                         and self.tview.chat().chat_key(e):
                     continue
@@ -5693,7 +6103,7 @@ class App:
                             self.lobby.cancel("")
                             self.lobby.stop_watch()
                             self.state = "menu"
-                        elif self.state in ("challenges", "tournament", "tsetup"):
+                        elif self.state in ("challenges", "tournament", "tsetup", "saved"):
                             self.state = "menu"
                     elif self.state == "lan":
                         self.lobby.key(e)
@@ -5704,6 +6114,7 @@ class App:
                         if self.state == "game":
                             self.game.plan_clear()          # a left click wipes the planning arrows / marks
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
+                         "saved": self.saved_screen.click,
                          "game": self.game_click, "tournament": self.tview.click,
                          "tsetup": lambda pos: self.td.click(pos)}[self.state](e.pos)
                     elif e.button == 3 and self.state == "game":
@@ -5730,6 +6141,8 @@ class App:
                 self.inbox.draw(self.screen)
             elif self.state == "tsetup":
                 self.td.draw(self.screen)
+            elif self.state == "saved":
+                self.saved_screen.draw(self.screen)
             elif self.state == "tournament":
                 self.tview.draw(self.screen)
             else:
