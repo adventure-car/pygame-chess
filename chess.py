@@ -4280,15 +4280,6 @@ class Inbox:
                         self.spectate(e, msg)
                     elif t in ("challenge", "t_invite") and (self.busy() or len(self.ready()) >= self.MAX):
                         self.remove(e, {"type": "decline", "reason": "busy"})
-                    elif t == "challenge" and msg.get("random"):     # another random-match searcher found us
-                        rm = self.app.random
-                        if rm.searching_lan() and valid_challenge(msg) and msg.get("variant") == rm.variant():
-                            e["peer"].send({"type": "accept", "name": self.name})
-                            self.entries.remove(e)
-                            rm.begin(e["peer"], msg["host_side"], clean_name(msg.get("name", "")) or e["peer"].addr,
-                                     msg["variant"])
-                            return
-                        self.remove(e, {"type": "decline", "reason": "not searching for a random game"})
                     elif t == "t_invite" and valid_tinvite(msg):
                         e["msg"] = msg
                         who = str(msg.get("name") or e["peer"].addr)[:20]
@@ -6161,136 +6152,60 @@ class SavedGamesScreen:
 
 
 # ----------------------------------------------------------------------------
-# Random matches: on the LAN (broadcast, no server) or online (through a matchmaking server)
+# Random LAN match: find another searcher by checking which devices on the network have port 5556 open
 # ----------------------------------------------------------------------------
-RANDOM_UDP_PORT = 5556          # LAN: "I'm looking for a random game" announcements
-MATCHMAKER_PORT = 5557          # online: the matchmaking server
-RANDOM_TAG = "pygame-chess-random"
+RANDOM_PORT = 5556              # open only while you are searching for a random match
+SCAN_TIMEOUT = 0.4              # seconds to wait for each device during a scan
+SCAN_EVERY = 4.0                # seconds between scans while nobody has been found
 
 
-def run_matchmaker(port=MATCHMAKER_PORT, stop=None, log=print):
-    """The online matchmaking server: players connect, are paired with someone queuing for the same mode,
-    and from then on the server simply passes each player's messages to the other.  Nobody needs to open a
-    router port except whoever runs this.  Start it with:  python3 chess.py --matchmaker [port]"""
-    lock = threading.Lock()
-    waiting = {}                                  # variant -> client waiting for an opponent
-    clients = set()
-
-    class Client:
-        def __init__(self, sock, addr):
-            self.sock, self.addr, self.partner, self.alive = sock, addr[0], None, True
-            self.name = "Player"
-            self.wlock = threading.Lock()
-
-        def send(self, msg):
-            data = (json.dumps(msg) + "\n").encode("utf-8") if isinstance(msg, dict) else msg
-            try:
-                with self.wlock:
-                    self.sock.sendall(data)
-            except OSError:
-                self.close()
-
-        def close(self):
-            if not self.alive:
-                return
-            self.alive = False
-            try:
-                self.sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            self.sock.close()
-            with lock:
-                clients.discard(self)
-                for v, c in list(waiting.items()):
-                    if c is self:
-                        del waiting[v]
-            if self.partner and self.partner.alive:
-                self.partner.close()
-
-    def serve(c):
-        try:
-            f = c.sock.makefile("rb")
-            hello = json.loads(f.readline() or b"{}")
-            variant = hello.get("variant")
-            if hello.get("type") != "mm_hello" or hello.get("proto") != NET_PROTO:
-                c.send({"type": "mm_error", "text": "different game version - update your game"})
-                return
-            if variant not in LAN_VARIANTS:
-                c.send({"type": "mm_error", "text": "random matches are 2-player only"})
-                return
-            c.name = clean_name(hello.get("name", "")) or "Player"
-            with lock:
-                other = waiting.pop(variant, None)
-                if other is not None and not other.alive:
-                    other = None
-                if other is None:
-                    waiting[variant] = c
-            if other is not None:
-                side = random.choice((1, -1))
-                c.partner, other.partner = other, c
-                c.send({"type": "mm_matched", "side": side, "opp": other.name, "variant": variant})
-                other.send({"type": "mm_matched", "side": -side, "opp": c.name, "variant": variant})
-                log("matched %s and %s (%s)" % (c.name, other.name, variant))
-            else:
-                c.send({"type": "mm_waiting"})
-            for line in f:                         # pass everything (except keep-alives) to the opponent
-                if c.partner is not None and b'"ping"' not in line[:40]:
-                    c.partner.send(line)
-        except (OSError, ValueError):
-            pass
-        finally:
-            c.close()
-
-    def pinger():
-        while stop is None or not stop.is_set():
-            time.sleep(4)
-            with lock:
-                now = list(clients)
-            for c in now:
-                c.send({"type": "ping"})
-
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("", port))
-    srv.listen(16)
-    srv.settimeout(0.5)
-    threading.Thread(target=pinger, daemon=True).start()
-    log("Pygame Chess matchmaking server on port %d - players enter this computer's address" % port)
-    while stop is None or not stop.is_set():
-        try:
-            sock, addr = srv.accept()
-        except socket.timeout:
+def lan_scan_targets(port):
+    """Every other address on this computer's local networks (each treated as a /24)."""
+    mine = set([local_ip()] + all_local_ips())
+    out = []
+    for ip in sorted(mine):
+        if not is_local_address(ip) or ip.startswith("127."):
             continue
+        base = ip.rsplit(".", 1)[0]
+        out += [("%s.%d" % (base, n), port) for n in range(1, 255) if "%s.%d" % (base, n) not in mine]
+    return list(dict.fromkeys(out))
+
+
+def scan_open(targets, timeout=SCAN_TIMEOUT, workers=64):
+    """The targets that accept a TCP connection (checked in parallel)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def probe(t):
+        try:
+            socket.create_connection(t, timeout=timeout).close()
+            return t
         except OSError:
-            continue
-        sock.settimeout(None)
-        c = Client(sock, addr)
-        with lock:
-            clients.add(c)
-        threading.Thread(target=serve, args=(c,), daemon=True).start()
-    srv.close()
+            return None
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return [t for t in pool.map(probe, targets) if t]
 
 
 class RandomMatch:
-    """The Random match screen: search the LAN or an online matchmaking server for an opponent."""
+    """LAN Play > Random match.  While searching, the game listens on port 5556 and checks every device on the
+    local network for that port; two searchers that find each other play straight away over that connection."""
     LAN_BTN = pygame.Rect(600, 196, 300, 50)
-    SERVER_INPUT = pygame.Rect(80, 452, 500, 46)
-    ONLINE_BTN = pygame.Rect(600, 450, 300, 50)
     BACK = pygame.Rect(80, 680, 200, 50)
-    udp_port = RANDOM_UDP_PORT
-    targets = [("<broadcast>", RANDOM_UDP_PORT)]       # where LAN announcements go (tests point it at loopback)
+    HELLO_TIMEOUT = 4.0
+    port = RANDOM_PORT
+    scan_hosts = None                 # tests set a fixed list of (ip, port) to check
 
     def __init__(self, app):
         self.app = app
-        self.mode = None                  # None | "lan" | "online"
+        self.mode = None              # None | "lan"
         self.status, self.status_ok = "", True
         self.uid = random.getrandbits(48)
-        self.udp, self.seen, self.tried, self.last_sent = None, {}, {}, 0.0
-        self.peer, self.connect_q, self.side = None, queue.Queue(), 1
-        self.server_text = load_settings().get("online_server", "")
-        self.focus = False
+        self.listener = None
+        self.incoming = []            # [(Peer, since)] searchers who connected to us, waiting for their hello
+        self.out = None               # our attempt: "connecting" | (Peer, since)
+        self.found, self.tried = [], {}
+        self.scanning, self.next_scan, self.scanned = False, 0.0, 0
+        self.results = queue.Queue()
 
-    # ---- common
     def variant(self):
         return self.app.variant
 
@@ -6300,187 +6215,152 @@ class RandomMatch:
     def say(self, msg, ok=True):
         self.status, self.status_ok = msg, ok
 
-    def searching_lan(self):
-        """True when an incoming random challenge should be accepted right away."""
-        return self.mode == "lan" and self.peer is None
+    def hello(self):
+        return {"type": "rq_hello", "proto": NET_PROTO, "id": self.uid, "name": my_name(), "variant": self.variant()}
 
-    def stop(self, msg=""):
-        if self.udp:
-            self.udp.close()
-        if isinstance(self.peer, Peer):
-            self.peer.close()
-        self.udp, self.peer, self.mode, self.seen = None, None, None, {}
-        self.say(msg)
-
-    def begin(self, peer, side, opp, variant):
-        self.peer = None                  # the game owns the connection now
-        self.stop("")
-        game = NetGame2P(self.app.glyphs, variant, side, peer, opp, back_to="random")
-        self.app.inbox.decline_all()
-        self.app.begin_net_game(game)
-
-    # ---- LAN
+    # ---- start / stop
     def start_lan(self):
         if not self.ok_variant():
             return self.say("Random matches are 2-player only - pick a 2-player mode in the menu.", False)
         try:
-            u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            u.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            u.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-            u.bind(("", self.udp_port))
-            u.setblocking(False)
+            self.listener = Listener(self.port)
         except OSError as exc:
-            return self.say("Can't search the network (%s)" % (exc.strerror or exc), False)
-        self.app.inbox.open()             # the other player's challenge arrives through the normal listener
-        self.udp, self.mode, self.seen, self.tried, self.last_sent = u, "lan", {}, {}, 0.0
-        self.say("Searching your network for another player...")
+            return self.say("Can't search: port %d is in use (%s)" % (self.port, exc.strerror or exc), False)
+        self.mode, self.found, self.tried, self.next_scan = "lan", [], {}, 0.0
+        self.say("Searching your network...")
 
-    def pump_lan(self):
-        now = time.time()
-        if now - self.last_sent > 1.0:
-            self.last_sent = now
-            msg = json.dumps({"t": RANDOM_TAG, "proto": NET_PROTO, "id": self.uid, "name": my_name(),
-                              "variant": self.variant(), "port": NET_PORT}).encode()
-            for target in self.targets:
-                try:
-                    self.udp.sendto(msg, target)
-                except OSError:
-                    pass
-        while True:
-            try:
-                data, addr = self.udp.recvfrom(2048)
-            except (BlockingIOError, OSError):
-                break
-            try:
-                m = json.loads(data)
-            except ValueError:
-                continue
-            if not isinstance(m, dict) or m.get("t") != RANDOM_TAG or m.get("id") == self.uid:
-                continue
-            if m.get("proto") == NET_PROTO and m.get("variant") == self.variant() and \
-                    self.app.internet.allows(addr[0]) and isinstance(m.get("port"), int):
-                self.seen[m["id"]] = (addr[0], m["port"], clean_name(m.get("name", "")) or addr[0], now)
-        self.seen = {k: v for k, v in self.seen.items() if now - v[3] < 3.5}
-        n = len(self.seen)
-        if self.peer is None:
-            self.say("Searching your network... %s" % ("%d other player%s searching" % (n, "s" if n > 1 else "")
-                                                       if n else "nobody else is searching yet"))
-            # the player with the lower id sends the challenge, so two searchers never challenge each other
-            for pid, (ip, port, name, _) in sorted(self.seen.items()):
-                if pid > self.uid and now - self.tried.get(pid, 0) > 5:
-                    self.tried[pid] = now
-                    self.side = random.choice((1, -1))
-                    self.peer = "connecting"
-                    self.say("Found %s - starting the game..." % name)
-                    threading.Thread(target=self._connect, args=(ip, port, name), daemon=True).start()
-                    break
+    def stop(self, msg=""):
+        if self.listener:
+            self.listener.stop()
+        for p, _ in self.incoming:
+            p.close()
+        if isinstance(self.out, tuple):
+            self.out[0].close()
+        self.listener, self.incoming, self.out, self.mode = None, [], None, None
+        self.say(msg)
 
-    def _connect(self, ip, port, name):
+    def begin(self, peer, side, opp):
+        if isinstance(self.out, tuple) and self.out[0] is peer:
+            self.out = None           # the game owns this connection now
+        self.incoming = [(p, t) for p, t in self.incoming if p is not peer]
+        self.stop("")
+        game = NetGame2P(self.app.glyphs, self.variant(), side, peer, opp, back_to="random")
+        self.app.inbox.decline_all()
+        self.app.begin_net_game(game)
+
+    # ---- background work
+    def _scan(self):
+        targets = self.scan_hosts if self.scan_hosts is not None else lan_scan_targets(self.port)
+        self.results.put(("scan", len(targets), scan_open(targets)))
+
+    def _connect(self, target):
         try:
-            self.connect_q.put((True, socket.create_connection((ip, port), timeout=5), name))
-        except OSError as exc:
-            self.connect_q.put((False, exc, name))
+            self.results.put(("conn", target, socket.create_connection(target, timeout=4)))
+        except OSError:
+            self.results.put(("conn", target, None))
 
-    # ---- online
-    def start_online(self):
-        if not self.ok_variant():
-            return self.say("Random matches are 2-player only - pick a 2-player mode in the menu.", False)
-        try:
-            host, port = parse_address(self.server_text)
-        except ValueError:
-            host = ""
-        if not host:
-            return self.say("Type the matchmaking server's address first.", False)
-        if port == NET_PORT and ":" not in self.server_text:
-            port = MATCHMAKER_PORT
-        save_settings(online_server=self.server_text.strip())
-        self.mode, self.peer = "online", "connecting"
-        self.say("Connecting to the matchmaking server...")
-        threading.Thread(target=self._connect, args=(host, port, ""), daemon=True).start()
+    def valid_hello(self, m):
+        return m.get("type") == "rq_hello" and m.get("proto") == NET_PROTO and isinstance(m.get("id"), int) and \
+            m["id"] != self.uid                  # (a scan can reach our own port: never play ourselves)
 
     # ---- per frame
     def pump(self):
+        if self.mode != "lan":
+            return
+        now = time.time()
         while True:
             try:
-                ok, res, name = self.connect_q.get_nowait()
+                kind, a, b = self.results.get_nowait()
             except queue.Empty:
                 break
-            if self.peer != "connecting":           # cancelled meanwhile
-                if ok:
-                    res.close()
-                continue
-            if not ok:
-                self.peer = None
-                if self.mode == "online":
-                    short, why = connect_error(res)
-                    self.mode = None
-                    self.say("Matchmaking server: %s (%s)" % (short, why), False)
-                continue
-            res.settimeout(None)
-            self.peer = Peer(res, res.getpeername())
-            if self.mode == "online":
-                self.peer.send({"type": "mm_hello", "proto": NET_PROTO, "name": my_name(), "variant": self.variant()})
-            else:
-                self.peer.send({"type": "challenge", "proto": NET_PROTO, "name": my_name(), "variant": self.variant(),
-                                "host_side": -self.side, "random": True})
-        if self.mode == "lan" and self.udp:
-            self.pump_lan()
-        p = self.peer
-        while isinstance(p, Peer):
-            msg = p.get()
-            if msg is None:
+            if kind == "scan":
+                self.scanning, self.scanned = False, a
+                self.found = [t for t in b if now - self.tried.get(t, 0) > SCAN_EVERY]
+                self.next_scan = now + SCAN_EVERY
+            elif self.out == "connecting":
+                if b is None:
+                    self.out = None
+                else:
+                    b.settimeout(None)
+                    p = Peer(b, a)
+                    p.send(self.hello())
+                    self.out = (p, now)
+            elif b is not None:
+                b.close()
+        # searchers connecting to us
+        while self.listener:
+            got = self.listener.get()
+            if got is None:
                 break
-            t = msg.get("type")
-            if self.mode == "online":
-                if t == "mm_waiting":
-                    self.say("Waiting for an opponent on the server...")
-                elif t == "mm_matched" and msg.get("side") in (1, -1):
-                    self.begin(p, msg["side"], clean_name(msg.get("opp", "")) or "Opponent", self.variant())
-                    return
-                elif t == "mm_error":
-                    self.stop("Matchmaking server: %s" % str(msg.get("text", "refused"))[:60])
-                    self.status_ok = False
-                    return
-                elif t == "_closed":
-                    self.stop("Lost the connection to the matchmaking server.")
-                    self.status_ok = False
-                    return
-            else:                                    # LAN: our challenge to another searcher
-                if t == "accept":
-                    self.begin(p, self.side, clean_name(msg.get("name", "")) or p.addr, self.variant())
-                    return
-                if t in ("decline", "_closed"):
+            sock, addr = got
+            if not self.app.internet.allows(addr[0]):
+                sock.close()
+                continue
+            self.incoming.append((Peer(sock, addr), now))
+        for item in list(self.incoming):
+            p, since = item
+            m = p.get()
+            if m is None:
+                if now - since > self.HELLO_TIMEOUT:
                     p.close()
-                    self.peer = None                 # they found someone else: keep searching
-                    break
+                    self.incoming.remove(item)
+                continue
+            self.incoming.remove(item)
+            if not self.valid_hello(m) or m.get("variant") != self.variant():
+                p.send({"type": "rq_no", "reason": "different game or mode"})
+                p.close()
+                continue
+            if isinstance(self.out, tuple) or self.out == "connecting":
+                if m["id"] > self.uid:           # both found each other: the lower id's connection wins
+                    p.send({"type": "rq_no", "reason": "busy"})
+                    p.close()
+                    continue
+                if isinstance(self.out, tuple):
+                    self.out[0].close()
+                self.out = None
+            side = random.choice((1, -1))
+            p.send({"type": "rq_ok", "side": -side, "name": my_name()})
+            return self.begin(p, side, clean_name(m.get("name", "")) or p.addr)
+        # our own attempt
+        if isinstance(self.out, tuple):
+            p, since = self.out
+            m = p.get()
+            if m is not None:
+                if m.get("type") == "rq_ok" and m.get("side") in (1, -1):
+                    return self.begin(p, m["side"], clean_name(m.get("name", "")) or p.addr)
+                p.close()
+                self.out = None                  # busy, different mode, or not a chess game: keep looking
+            elif now - since > self.HELLO_TIMEOUT:
+                p.close()
+                self.out = None
+        if self.out is None and self.found:
+            target = self.found.pop(0)
+            self.tried[target] = now
+            self.out = "connecting"
+            threading.Thread(target=self._connect, args=(target,), daemon=True).start()
+        if not self.scanning and self.out is None and not self.found and now >= self.next_scan:
+            self.scanning = True
+            threading.Thread(target=self._scan, daemon=True).start()
+        if self.out is not None:
+            self.say("Checking a device on your network that has port %d open..." % self.port)
+        elif self.scanning:
+            self.say("Searching your network...")
+        else:
+            self.say("Searching your network... nobody else is searching yet (checked %d devices)" % self.scanned)
 
     # ---- screen
     def click(self, pos):
         if self.BACK.collidepoint(pos):
             self.stop()
             self.app.state = "lan"
-            return
-        self.focus = self.SERVER_INPUT.collidepoint(pos) and self.mode is None
-        if self.LAN_BTN.collidepoint(pos):
+        elif self.LAN_BTN.collidepoint(pos):
             if self.mode == "lan":
                 self.stop("Stopped searching.")
-            elif self.mode is None:
+            else:
                 self.start_lan()
-        elif self.ONLINE_BTN.collidepoint(pos):
-            if self.mode == "online":
-                self.stop("Left the queue.")
-            elif self.mode is None:
-                self.start_online()
 
     def key(self, e):
-        if not self.focus or self.mode is not None:
-            return
-        if e.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
-            self.start_online()
-        elif e.key == pygame.K_BACKSPACE:
-            self.server_text = self.server_text[:-1]
-        elif e.unicode and e.unicode.isprintable() and not e.unicode.isspace() and len(self.server_text) < 60:
-            self.server_text += e.unicode
+        pass
 
     def draw(self, s):
         s.fill(BG)
@@ -6491,35 +6371,19 @@ class RandomMatch:
         else:
             text(s, "%s is a 4 Player mode - random matches are 2-player only. Pick another mode in the menu."
                  % label, 22, (80, 100), ERR)
-        # LAN
-        card = pygame.Rect(60, 140, W - 120, 150)
+        card = pygame.Rect(60, 140, W - 120, 190)
         pygame.draw.rect(s, (30, 28, 26), card, border_radius=12)
         text(s, "On your network", 32, (80, 158), TEXT)
         text(s, "Plays the next person on this network", 22, (80, 196), MUTED)
-        text(s, "who is also searching. No setup needed.", 22, (80, 220), MUTED)
-        button(s, self.LAN_BTN, "Stop searching" if self.mode == "lan" else "Find a LAN opponent",
-               self.mode == "lan", enabled=self.mode in (None, "lan") and self.ok_variant())
-        # online
-        card = pygame.Rect(60, 320, W - 120, 250)
-        pygame.draw.rect(s, (30, 28, 26), card, border_radius=12)
-        text(s, "Online", 32, (80, 338), TEXT)
-        text(s, "Plays a stranger through a matchmaking server. Someone runs", 22, (80, 376), MUTED)
-        text(s, "python3 chess.py --matchmaker  on a computer everyone can reach (port %d)." % MATCHMAKER_PORT, 22,
-             (80, 400), MUTED)
-        text(s, "Matchmaking server address", 20, (80, 430), MUTED)
-        r = self.SERVER_INPUT
-        pygame.draw.rect(s, (24, 22, 20), r, border_radius=8)
-        pygame.draw.rect(s, ACCENT if self.focus else (68, 64, 60), r, 2, border_radius=8)
-        caret = "|" if self.focus and int(time.time() * 2) % 2 else ""
-        if self.server_text or caret:
-            text(s, self.server_text + caret, 28, (r.x + 10, r.y + 12))
-        else:
-            text(s, "e.g. chess.example.com or 203.0.113.5", 26, (r.x + 10, r.y + 12), (100, 96, 90))
-        button(s, self.ONLINE_BTN, "Leave the queue" if self.mode == "online" else "Find an online opponent",
-               self.mode == "online", enabled=self.mode in (None, "online") and self.ok_variant())
-        text(s, "The server passes the moves along, so players don't need to open any ports.", 20, (80, 520), MUTED)
+        text(s, "who is also searching for a random match.", 22, (80, 220), MUTED)
+        text(s, "Searching opens port %d and checks the other devices on your network for it." % self.port, 20,
+             (80, 270), MUTED)
+        text(s, "If nobody finds you, allow Python / TCP port %d through your firewall." % self.port, 20,
+             (80, 294), MUTED)
+        button(s, self.LAN_BTN, "Stop searching" if self.mode == "lan" else "Find an opponent",
+               self.mode == "lan", enabled=self.ok_variant())
         if self.status:
-            text(s, self.status[:100], 24, (W // 2, 610), ACCENT if self.status_ok else ERR, center=True)
+            text(s, self.status[:100], 24, (W // 2, 380), ACCENT if self.status_ok else ERR, center=True)
         button(s, self.BACK, "Back")
 
 
@@ -6983,11 +6847,4 @@ class App:
 
 
 if __name__ == "__main__":
-    if "--matchmaker" in sys.argv:                 # run only the online matchmaking server (no window)
-        args = sys.argv[sys.argv.index("--matchmaker") + 1:]
-        try:
-            run_matchmaker(int(args[0]) if args else MATCHMAKER_PORT)
-        except KeyboardInterrupt:
-            pass
-    else:
-        App().run()
+    App().run()
