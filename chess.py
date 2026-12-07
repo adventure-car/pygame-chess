@@ -1055,7 +1055,15 @@ def bot4_move(b, p, elo, legal):
 # ----------------------------------------------------------------------------
 # Rendering helpers
 # ----------------------------------------------------------------------------
-W, H = 1000, 760
+W, H = 1000, 760               # design size of the menu screens (drawn centered in the window)
+WIN_W = 1200                   # the window: games use the extra width for a wider side panel
+VIEW_DX = (WIN_W - W) // 2     # where menu screens sit inside the window
+MOUSE_DX = [0]                 # subtracted from mouse positions while a menu screen is shown
+
+
+def mouse_pos():
+    x, y = pygame.mouse.get_pos()
+    return x - MOUSE_DX[0], y
 BOARD_PX = 720
 LIGHT, DARK = (238, 216, 180), (172, 128, 92)
 BG = (36, 34, 32)
@@ -1144,7 +1152,7 @@ def text(surf, s, size, pos, color=TEXT, center=False, right=False):
 
 
 def button(surf, rect, label, selected=False, enabled=True):
-    mouse = pygame.mouse.get_pos()
+    mouse = mouse_pos()
     hover = rect.collidepoint(mouse) and enabled
     col = ACCENT if selected else (88, 84, 80) if hover else (68, 64, 60)
     if not enabled:
@@ -1719,12 +1727,12 @@ class PlanMixin:
     def draw_arrows(self, s):
         arrows = set(self.arrows)
         if self.rdrag is not None:                       # live preview while dragging
-            cur = self.pos_to_sq(pygame.mouse.get_pos())
+            cur = self.pos_to_sq(mouse_pos())
             if cur is not None and cur != self.rdrag:
                 arrows.add((self.rdrag, cur))
         if not arrows:
             return
-        layer = pygame.Surface((W, H), pygame.SRCALPHA)
+        layer = pygame.Surface((WIN_W, H), pygame.SRCALPHA)
         width = max(4, int(self.cell * 0.2))
         head = max(10, int(self.cell * 0.45))
         for a, b in arrows:
@@ -2074,7 +2082,7 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
 
     def draw_panel(self, s):
         px = 760
-        pygame.draw.rect(s, PANEL, (px - 10, 0, W - px + 10, H))
+        pygame.draw.rect(s, PANEL, (px - 10, 0, WIN_W - px + 10, H))
         text(s, self.title, 34 if len(self.title) < 18 else 28 if len(self.title) < 22 else 24, (px, 22))
         text(s, self.subtitle(), 26, (px, 62), MUTED)
         opp, me = -self.human, self.human
@@ -2095,17 +2103,17 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
 
     def draw_moves(self, s, px, y, bottom):
         rows = [self.log[i:i + 2] for i in range(0, len(self.log), 2)]
-        n_show = max(1, (bottom - y) // 22)
+        n_show = max(1, (bottom - y) // 24)
         for n, pair in enumerate(rows[-n_show:], max(1, len(rows) - n_show + 1)):
-            text(s, "%d." % n, 22, (px, y), MUTED)
-            text(s, pair[0], 22, (px + 38, y))
+            text(s, "%d." % n, 24, (px, y), MUTED)
+            text(s, pair[0], 24, (px + 50, y))
             if len(pair) > 1:
-                text(s, pair[1], 22, (px + 120, y))
-            y += 22
+                text(s, pair[1], 24, (px + 200, y))
+            y += 24
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Restart", pygame.Rect(870, 650, 100, 40)),
-                ("Flip board", pygame.Rect(760, 700, 100, 40)), ("Resign", pygame.Rect(870, 700, 100, 40))] + \
+        return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Restart", pygame.Rect(975, 650, 205, 40)),
+                ("Flip board", pygame.Rect(760, 700, 205, 40)), ("Resign", pygame.Rect(975, 700, 205, 40))] + \
             self.review_buttons()
 
     def press(self, label):
@@ -2444,7 +2452,7 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
 
     def draw_panel(self, s):
         px = 760
-        pygame.draw.rect(s, PANEL, (px - 10, 0, W - px + 10, H))
+        pygame.draw.rect(s, PANEL, (px - 10, 0, WIN_W - px + 10, H))
         text(s, self.title, 34 if len(self.title) < 16 else 28 if len(self.title) < 20 else 24, (px, 24))
         text(s, self.subtitle(), 20, (px, 58), MUTED)
         y = 92
@@ -2453,7 +2461,7 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
             pygame.draw.circle(s, col_dot, (px + 8, y + 10), 8)
             col = TEXT if self.b.turn == p and not self.result else MUTED
             text(s, self.seat_label(p), 28 if len(self.seat_label(p)) < 15 else 22, (px + 26, y), col)
-            text(s, "%d" % self.b.score[p], 28, (W - 30, y), col, right=True)
+            text(s, "%d" % self.b.score[p], 28, (WIN_W - 30, y), col, right=True)
             y += 30
         h = self.human
         status = "Game over" if self.result else ("Your move" if self.b.turn == h and self.b.alive[h]
@@ -2489,9 +2497,9 @@ class Game4P(AnimMixin, ChoiceMixin, PlanMixin):
         return self.player_name(p) + (" (ally)" if ally else "") + ("" if self.b.alive[p] else " (out)")
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Restart", pygame.Rect(870, 650, 100, 40)),
-                ("Resign", pygame.Rect(760, 700, 100, 40)),
-                ("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(870, 700, 100, 40))]
+        return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Restart", pygame.Rect(975, 650, 205, 40)),
+                ("Resign", pygame.Rect(760, 700, 205, 40)),
+                ("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(975, 700, 205, 40))]
 
     def press(self, label):
         if label == "Resign":
@@ -2936,8 +2944,9 @@ class ChatMixin:
     """Chat for LAN games: a Moves / Chat tab pair in the side panel.  Enter opens the chat box and sends;
     Esc closes it.  In 2v2 games Tab (or the All / Team button) switches between public and team chat."""
     CHAT_SIZE = 20
-    TAB_MOVES = pygame.Rect(760, 0, 112, 28)        # y is set when the panel is drawn
-    TAB_CHAT = pygame.Rect(878, 0, 112, 28)
+    TAB_MOVES = pygame.Rect(760, 0, 205, 28)        # y is set when the panel is drawn
+    TAB_CHAT = pygame.Rect(975, 0, 205, 28)
+    CHAT_W = 420
     CHAT_TOP_PAD = 36
     INPUT_Y = 604
 
@@ -2974,9 +2983,9 @@ class ChatMixin:
         tc = self.TAB_CHAT.move(0, self.tab_y)
         if self.can_team_chat():
             chan = pygame.Rect(760, self.INPUT_Y, 62, 36)
-            box = pygame.Rect(826, self.INPUT_Y, 164, 36)
+            box = pygame.Rect(826, self.INPUT_Y, self.CHAT_W - 66, 36)
         else:
-            chan, box = None, pygame.Rect(760, self.INPUT_Y, 230, 36)
+            chan, box = None, pygame.Rect(760, self.INPUT_Y, self.CHAT_W, 36)
         return tm, tc, chan, box
 
     def open_chat(self):
@@ -3038,7 +3047,7 @@ class ChatMixin:
         if self.tab == "moves":
             self.draw_moves(s, px, y, 640)
             return
-        size, lh, width = self.CHAT_SIZE, 19, 230
+        size, lh, width = self.CHAT_SIZE, 19, self.CHAT_W
         lines = []
         for who, msg, color, team in self.chat:
             if who is None:
@@ -3298,10 +3307,10 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
 
     def buttons(self):
         if getattr(self, "tournament", False):
-            return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Flip board", pygame.Rect(760, 700, 100, 40)),
-                    ("Resign", pygame.Rect(870, 700, 100, 40))] + self.review_buttons()
-        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Rematch", pygame.Rect(870, 650, 100, 40)),
-                ("Flip board", pygame.Rect(760, 700, 100, 40)), ("Resign", pygame.Rect(870, 700, 100, 40))] + \
+            return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Flip board", pygame.Rect(760, 700, 205, 40)),
+                    ("Resign", pygame.Rect(975, 700, 205, 40))] + self.review_buttons()
+        return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Rematch", pygame.Rect(975, 650, 205, 40)),
+                ("Flip board", pygame.Rect(760, 700, 205, 40)), ("Resign", pygame.Rect(975, 700, 205, 40))] + \
             self.review_buttons()
 
     def press(self, label):
@@ -3582,10 +3591,10 @@ class NetGame4P(SpecHostMixin, ChatMixin, Game4P):
 
     # buttons
     def buttons(self):
-        btns = [("Menu", pygame.Rect(760, 650, 100, 40)), ("Resign", pygame.Rect(760, 700, 100, 40)),
-                ("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(870, 700, 100, 40))]
+        btns = [("Menu", pygame.Rect(760, 650, 205, 40)), ("Resign", pygame.Rect(760, 700, 205, 40)),
+                ("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(975, 700, 205, 40))]
         if self.is_hub:
-            btns.insert(1, ("Rematch", pygame.Rect(870, 650, 100, 40)))
+            btns.insert(1, ("Rematch", pygame.Rect(975, 650, 205, 40)))
         return btns
 
     def press(self, label):
@@ -3670,7 +3679,7 @@ class SpecViewMixin:
             self.result = "Lost sync with the game"
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40))] + self.extra_buttons() + \
+        return [("Menu", pygame.Rect(760, 650, 205, 40))] + self.extra_buttons() + \
             (self.review_buttons() if hasattr(self, "review_buttons") else [])
 
 
@@ -3725,7 +3734,7 @@ class SpecGame2P(SpecViewMixin, ChatMixin, Game2P):
             self.clock[t] = max(0.0, self.clock[t] - dt)     # display only; the players' clocks decide
 
     def extra_buttons(self):
-        return [("Flip board", pygame.Rect(870, 650, 100, 40))]
+        return [("Flip board", pygame.Rect(975, 650, 205, 40))]
 
 
 class SpecGame4P(SpecViewMixin, ChatMixin, Game4P):
@@ -3776,7 +3785,7 @@ class SpecGame4P(SpecViewMixin, ChatMixin, Game4P):
         self.spec_update()
 
     def extra_buttons(self):
-        return [("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(870, 650, 100, 40))]
+        return [("Speed: 4x" if self.fast else "Speed: 1x", pygame.Rect(975, 650, 205, 40))]
 
 
 def make_spectator(glyphs, msg, peer):
@@ -4471,7 +4480,7 @@ class Inbox:
         n = len(self.ready())
         button(s, rect, "Challenges (%d)" % n if n else "Challenges", selected=n > 0)
 
-    def draw_toast(self, s):
+    def draw_toast(self, s, cx=WIN_W // 2):
         if not self.toast or time.time() > self.toast[1]:
             n = len(self.ready())
             if self.unseen and n:              # stays in the top margin until the Challenges screen is opened
@@ -4479,7 +4488,7 @@ class Inbox:
                      (22, 3), ACCENT)
             return
         img = font(26).render(self.toast[0], True, TEXT)
-        box = img.get_rect(midtop=(W // 2, 8)).inflate(32, 18)
+        box = img.get_rect(midtop=(cx, 8)).inflate(32, 18)
         pygame.draw.rect(s, (24, 22, 20), box, border_radius=10)
         pygame.draw.rect(s, ACCENT, box, 2, border_radius=10)
         s.blit(img, img.get_rect(center=box.center))
@@ -5459,6 +5468,7 @@ def valid_tinvite(m):
 
 class TournamentChat(ChatMixin):
     """The chat panel on the bracket screen: everyone in the tournament, relayed by the organizer."""
+    CHAT_W = 230
     INPUT_Y = 640
     CHAT_TOP_PAD = 0
     PANEL = pygame.Rect(750, 108, 244, 574)
@@ -5634,7 +5644,7 @@ class TournamentView:
                 name = "Final" if r == st["rounds"] - 1 else "Semifinals" if r == st["rounds"] - 2 \
                     else "Round %d" % (r + 1)
                 text(s, name, 22, (40 + r * colw + colw // 2 - 9, 122), MUTED, center=True)
-            mouse = pygame.mouse.get_pos()
+            mouse = mouse_pos()
             boxes = self.boxes(st)
             k, adv, _ = t_layout(st["variant"], st["teams"])
             feed = k // adv                            # matches that feed one match of the next round
@@ -5809,11 +5819,13 @@ class ReplayView(Game2P):
     """Step through a saved game: every move with its rating, the better move as an arrow, an eval bar."""
     back_to = "saved"
     ARROW_COL = (80, 140, 230, 175)
-    NAV = [("|<", pygame.Rect(760, 596, 52, 40)), ("<", pygame.Rect(818, 596, 52, 40)),
-           (">", pygame.Rect(876, 596, 52, 40)), (">|", pygame.Rect(934, 596, 52, 40))]
-    LIST_TOP, LIST_BOTTOM, ROW = 310, 586, 21
-    ARROWS_TGL = pygame.Rect(760, 282, 112, 22)
-    ICONS_TGL = pygame.Rect(878, 282, 112, 22)
+    NAV = [("|<", pygame.Rect(760, 596, 100, 40)), ("<", pygame.Rect(867, 596, 100, 40)),
+           (">", pygame.Rect(974, 596, 100, 40)), (">|", pygame.Rect(1081, 596, 99, 40))]
+    # two columns: game info + ratings table on the left, the move list on the right
+    LIST_X, LIST_TOP, LIST_BOTTOM, ROW = 1000, 48, 586, 24
+    ARROWS_TGL = pygame.Rect(760, 240, 108, 26)
+    ICONS_TGL = pygame.Rect(874, 240, 108, 26)
+    TABLE_Y, TABLE_ROW = 302, 30
 
     is_replay = True
 
@@ -5913,8 +5925,8 @@ class ReplayView(Game2P):
         self.scroll = max(0, min(max(0, n_rows - rows_fit), self.scroll - dy))
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40)), ("Flip board", pygame.Rect(870, 650, 100, 40)),
-                ("Rename" if self.saved_path else "Save", pygame.Rect(760, 700, 100, 40))] + self.NAV
+        return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Flip board", pygame.Rect(975, 650, 205, 40)),
+                ("Rename" if self.saved_path else "Save", pygame.Rect(760, 700, 205, 40))] + self.NAV
 
     def press(self, label):
         jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.all_moves)}
@@ -5944,78 +5956,81 @@ class ReplayView(Game2P):
         n = len(self.all_moves)
         for i in range(self.scroll, min((n + 1) // 2, self.scroll + rows_fit)):
             y = self.LIST_TOP + (i - self.scroll) * self.ROW
-            w = pygame.Rect(790, y, 96, self.ROW)
-            b = pygame.Rect(890, y, 96, self.ROW) if 2 * i + 1 < n else None
+            w = pygame.Rect(self.LIST_X + 30, y, 78, self.ROW)
+            b = pygame.Rect(self.LIST_X + 110, y, 80, self.ROW) if 2 * i + 1 < n else None
             out.append((i, (w, b)))
         return out
 
     def draw_panel(self, s):
-        px = 760
-        pygame.draw.rect(s, PANEL, (px - 10, 0, W - px + 10, H))
+        px, right = 760, 982                                  # left column of the panel
+        pygame.draw.rect(s, PANEL, (px - 10, 0, WIN_W - px + 10, H))
+        pygame.draw.line(s, (70, 66, 62), (990, 12), (990, 584), 1)
         rec = self.rec
-        t = self.title if len(self.title) <= 24 else self.title[:23] + "."
-        text(s, t, 28 if len(t) < 20 else 24, (px, 14))
+        t = self.title if len(self.title) <= 20 else self.title[:19] + "."
+        text(s, t, 28 if len(t) < 17 else 24, (px, 14))
         text(s, "White: " + rec.get("white", "?")[:NAME_MAX], 20, (px, 44), TEXT)
         text(s, "Black: " + rec.get("black", "?")[:NAME_MAX], 20, (px, 64), TEXT)
-        text(s, rec.get("result", "")[:30], 18, (px, 86), MUTED)
-        text(s, rec.get("date", ""), 18, (px, 104), MUTED)
+        text(s, rec.get("result", "")[:28], 18, (px, 86), MUTED)
+        an = self.analyzer
+        if an and not an.finished:
+            text(s, "Analyzing %d/%d" % (an.done, len(self.all_moves)), 18, (px, 104), ACCENT)
+        else:
+            text(s, rec.get("date", ""), 18, (px, 104), MUTED)
         # evaluation bar (White's view), from the score after the current move
         a = self.current()
         ev = 0
         if a and len(a) > 4:
             ev = a[4] if (self.idx - 1) % 2 == 0 else -a[4]
         frac = 0.5 + max(-1000, min(1000, ev)) / 2000
-        bar = pygame.Rect(px, 128, 180, 14)
+        bar = pygame.Rect(px, 128, 170, 14)
         pygame.draw.rect(s, (30, 30, 30), bar, border_radius=4)
         pygame.draw.rect(s, (240, 240, 235), (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=4)
         label = (("+M" if ev > 0 else "-M") if abs(ev) >= CLAMP else "%+.1f" % (ev / 100)) if self.idx else "0.0"
-        text(s, label, 18, (W - 12, bar.y - 1), MUTED, right=True)
+        text(s, label, 18, (right, bar.y - 1), MUTED, right=True)
         # the current move and its rating
         y = 152
-        an = self.analyzer
-        if an and not an.finished:
-            text(s, "Analyzing %d/%d" % (an.done, len(self.all_moves)), 18, (W - 12, 104), ACCENT, right=True)
         if not self.idx:
-            text(s, "Start position - press > or Right", 20, (px, y), MUTED)
+            text(s, "Start - press > or Right", 20, (px, y), MUTED)
         else:
             mv = self.texts[self.idx - 1] if self.idx - 1 < len(self.texts) else ""
             num = "%d%s %s" % ((self.idx + 1) // 2, "." if self.idx % 2 else "...", mv)
             text(s, num, 24, (px, y), TEXT)
-            if a:
-                draw_badge(s, a[0], (px + 10, y + 38), 10)
-                text(s, a[0], 24, (px + 26, y + 28), REVIEW_COLOR[a[0]])
+            if a and a[0] in REVIEW_COLOR:
+                draw_badge(s, a[0], (px + 11, y + 37), 11)
+                text(s, a[0], 26, (px + 28, y + 27), REVIEW_COLOR[a[0]])
                 if a[0] not in GOOD_CATS:
-                    text(s, "best was %s (-%.1f)" % (a[2], a[1] / 100), 19, (px, y + 56), MUTED)
-        # rating counts for both sides
-        y = 234
-        for side, who in ((0, rec.get("white", "White")), (1, rec.get("black", "Black"))):
-            x = px
-            text(s, ("W " if side == 0 else "B "), 18, (x, y + side * 22), MUTED)
-            x += 18
-            for name, col in REVIEW_CATS:
-                c = sum(1 for i in range(side, len(self.analysis), 2)
-                        if self.analysis[i] and self.analysis[i][0] == name)
-                pygame.draw.circle(s, col, (x + 5, y + side * 22 + 8), 5)
-                text(s, str(c), 16, (x + 12, y + side * 22 + 1), TEXT if c else MUTED)
-                x += 24
-        for r, label, on in ((self.ARROWS_TGL, "Arrows", self.show_arrows), (self.ICONS_TGL, "Icons", self.show_icons)):
+                    text(s, "best was %s (-%.1f)" % (a[2], a[1] / 100), 18, (px, y + 56), MUTED)
+        for r, lab, on in ((self.ARROWS_TGL, "Arrows", self.show_arrows), (self.ICONS_TGL, "Icons", self.show_icons)):
             pygame.draw.rect(s, ACCENT if on else (68, 64, 60), r, border_radius=6)
-            text(s, "%s: %s" % (label, "on" if on else "off"), 18, r.center, TEXT, center=True)
-        # move list with rating dots
+            text(s, "%s: %s" % (lab, "on" if on else "off"), 20, r.center, TEXT, center=True)
+        # ratings table: every category, big, with both players' counts
+        y = self.TABLE_Y - 26
+        text(s, "White", 20, (912, y), MUTED, center=False, right=True)
+        text(s, "Black", 20, (right, y), MUTED, right=True)
+        for k, (name, col) in enumerate(REVIEW_CATS):
+            ry = self.TABLE_Y + k * self.TABLE_ROW
+            cw = sum(1 for i in range(0, len(self.analysis), 2) if self.analysis[i] and self.analysis[i][0] == name)
+            cb = sum(1 for i in range(1, len(self.analysis), 2) if self.analysis[i] and self.analysis[i][0] == name)
+            draw_badge(s, name, (px + 11, ry + 11), 11)
+            text(s, name, 24, (px + 28, ry + 2), TEXT)
+            text(s, str(cw), 26, (900, ry + 1), col if cw else MUTED, right=True)
+            text(s, str(cb), 26, (right - 8, ry + 1), col if cb else MUTED, right=True)
+        # move list (right column) with rating dots
+        text(s, "Moves", 24, (self.LIST_X, 16), TEXT)
         for i, (rw, rb) in self.list_rects():
-            text(s, "%d." % (i + 1), 18, (px, rw.y + 2), MUTED)
+            text(s, "%d." % (i + 1), 20, (self.LIST_X, rw.y + 3), MUTED)
             for k, r in ((2 * i + 1, rw), (2 * i + 2, rb)):
                 if not r:
                     continue
                 if k == self.idx:
                     pygame.draw.rect(s, (70, 66, 60), r, border_radius=4)
-                an = self.analysis[k - 1] if k - 1 < len(self.analysis) else None
-                if an and self.show_icons and an[0] in REVIEW_COLOR:
-                    pygame.draw.circle(s, REVIEW_COLOR[an[0]], (r.x + 6, r.centery), 5)
+                a2 = self.analysis[k - 1] if k - 1 < len(self.analysis) else None
+                if a2 and self.show_icons and a2[0] in REVIEW_COLOR:
+                    pygame.draw.circle(s, REVIEW_COLOR[a2[0]], (r.x + 7, r.centery), 6)
                 mv = self.texts[k - 1] if k - 1 < len(self.texts) else ""
-                text(s, mv[:10], 18, (r.x + 14, r.y + 2), TEXT)
-        for label, rect in self.buttons():
-            button(s, rect, label)
+                text(s, mv[:9], 20, (r.x + 16, r.y + 3), TEXT)
+        for lab, rect in self.buttons():
+            button(s, rect, lab)
 
 
 class Replay4View(SpecGame4P):
@@ -6064,8 +6079,8 @@ class Replay4View(SpecGame4P):
         return True
 
     def buttons(self):
-        return [("Menu", pygame.Rect(760, 650, 100, 40)),
-                ("Rename" if self.saved_path else "Save", pygame.Rect(870, 650, 100, 40))] + self.NAV
+        return [("Menu", pygame.Rect(760, 650, 205, 40)),
+                ("Rename" if self.saved_path else "Save", pygame.Rect(975, 650, 205, 40))] + self.NAV
 
     def press(self, label):
         jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.saved_events)}
@@ -6085,9 +6100,9 @@ def open_replay(glyphs, rec, path=None):
 
 class TextPrompt:
     """A small modal box for typing a name (saving / renaming a game)."""
-    BOX = pygame.Rect(W // 2 - 280, H // 2 - 95, 560, 190)
-    OK = pygame.Rect(W // 2 + 30, H // 2 + 40, 130, 40)
-    CANCEL = pygame.Rect(W // 2 + 170, H // 2 + 40, 100, 40)
+    BOX = pygame.Rect(WIN_W // 2 - 280, H // 2 - 95, 560, 190)
+    OK = pygame.Rect(WIN_W // 2 + 30, H // 2 + 40, 130, 40)
+    CANCEL = pygame.Rect(WIN_W // 2 + 170, H // 2 + 40, 100, 40)
     MAX = 50
 
     def __init__(self, title, value, on_ok):
@@ -6115,7 +6130,7 @@ class TextPrompt:
             self.finish(False)
 
     def draw(self, s):
-        shade = pygame.Surface((W, H), pygame.SRCALPHA)
+        shade = pygame.Surface((WIN_W, H), pygame.SRCALPHA)
         shade.fill((0, 0, 0, 140))
         s.blit(shade, (0, 0))
         b = self.BOX
@@ -6211,7 +6226,7 @@ class SavedGamesScreen:
         else:
             text(s, "%d games - click one to replay it (2-player games get every move rated)" % len(self.games), 22,
                  (80, 90), MUTED)
-        mouse = pygame.mouse.get_pos()
+        mouse = mouse_pos()
         for path, rec, row, rename, delete in self.rows():
             pygame.draw.rect(s, (44, 42, 39) if row.collidepoint(mouse) else (28, 26, 24), row, border_radius=8)
             text(s, (rec.get("title") or auto_title(rec))[:40], 24, (row.x + 12, row.y + 4))
@@ -6510,7 +6525,8 @@ class App:
     def __init__(self):
         pygame.init()
         pygame.display.set_caption("Pygame Chess")
-        self.screen = pygame.display.set_mode((W, H), pygame.SCALED | pygame.RESIZABLE)
+        self.screen = pygame.display.set_mode((WIN_W, H), pygame.SCALED | pygame.RESIZABLE)
+        self.view = self.screen.subsurface((VIEW_DX, 0, W, H))   # where the menu screens are drawn
         self.clock = pygame.time.Clock()
         self.glyphs = Glyphs()
         self.state = "menu"
@@ -6704,7 +6720,7 @@ class App:
         return items
 
     def draw_menu(self):
-        s = self.screen
+        s = self.view
         s.fill(BG)
         text(s, "PYGAME CHESS", 72, (W // 2, 60), TEXT, center=True)
         button(s, self.FS_RECT, "Fullscreen (F11)", self.is_fullscreen())
@@ -6868,10 +6884,11 @@ class App:
                     if e.button == 1:
                         if self.state == "game":
                             self.game.plan_clear()          # a left click wipes the planning arrows / marks
+                        pos = e.pos if self.state == "game" else (e.pos[0] - VIEW_DX, e.pos[1])   # menu screens
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
                          "saved": self.saved_screen.click, "random": self.random.click,
                          "game": self.game_click, "tournament": self.tview.click,
-                         "tsetup": lambda pos: self.td.click(pos)}[self.state](e.pos)
+                         "tsetup": lambda pos: self.td.click(pos)}[self.state](pos)
                     elif e.button == 3 and self.state == "game":
                         self.game.cancel()
                         self.game.plan_down(e.pos)
@@ -6889,20 +6906,26 @@ class App:
                 if getattr(self.parked, "next_game", None):
                     old, self.parked = self.parked, self.parked.next_game
                     self.parked.adopt_spectators(old)
+            MOUSE_DX[0] = 0 if self.state == "game" else VIEW_DX
+            surf = pygame.display.get_surface()    # (refreshed: e.g. fullscreen can replace the window surface)
+            if surf is not None and surf is not self.screen:
+                self.screen, self.view = surf, surf.subsurface((VIEW_DX, 0, W, H))
+            if self.state != "game":
+                self.screen.fill(BG)               # menu screens: centered in the wider window
             if self.state == "menu":
                 self.draw_menu()
             elif self.state == "lan":
-                self.lobby.draw(self.screen)
+                self.lobby.draw(self.view)
             elif self.state == "challenges":
-                self.inbox.draw(self.screen)
+                self.inbox.draw(self.view)
             elif self.state == "tsetup":
-                self.td.draw(self.screen)
+                self.td.draw(self.view)
             elif self.state == "saved":
-                self.saved_screen.draw(self.screen)
+                self.saved_screen.draw(self.view)
             elif self.state == "random":
-                self.random.draw(self.screen)
+                self.random.draw(self.view)
             elif self.state == "tournament":
-                self.tview.draw(self.screen)
+                self.tview.draw(self.view)
             else:
                 self.game.update()
                 if getattr(self.game, "next_game", None):       # LAN rematch / re-sync: swap in the new game
@@ -6912,15 +6935,15 @@ class App:
                 self.screen.fill(BG)
                 self.game.draw(self.screen)
                 text(self.screen, "Enter = chat    F = fullscreen" if hasattr(self.game, "chat_key")
-                     else "F = fullscreen", 18, (W - 12, 742), MUTED, right=True)
+                     else "F = fullscreen", 18, (WIN_W - 12, 742), MUTED, right=True)
             self.draw_overlays()
             pygame.display.flip()
             self.clock.tick(60)
 
     def draw_overlays(self):
         """Notices drawn on top of every screen: challenge pop-ups, the next-round countdown, tournament chat."""
-        if self.state != "challenges":
-            self.inbox.draw_toast(self.screen)
+        if self.state != "challenges":     # in games: over the board, not over the side panel
+            self.inbox.draw_toast(self.screen, 20 + BOARD_PX // 2 if self.state == "game" else WIN_W // 2)
         cd = self.tview.countdown() if self.state == "game" else None
         if cd:                                  # the next round is about to start: show it over the board
             img = font(28).render(cd, True, TEXT)
