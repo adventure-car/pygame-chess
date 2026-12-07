@@ -1305,9 +1305,73 @@ def draw_legend(s, x, y):
 # Game review: classify every move of a finished 2-player game
 # ----------------------------------------------------------------------------
 REVIEW_CATS = [("Brilliant", (27, 172, 166)), ("Great", (92, 139, 220)), ("Best", (129, 182, 76)),
-               ("Good", (150, 175, 139)), ("Inaccuracy", (247, 198, 49)), ("Miss", (255, 119, 105)),
-               ("Blunder", (220, 50, 47))]
+               ("Good", (150, 175, 139)), ("Book", (168, 128, 90)), ("Forced", (140, 140, 140)),
+               ("Inaccuracy", (247, 198, 49)), ("Miss", (255, 119, 105)), ("Blunder", (220, 50, 47))]
 REVIEW_COLOR = dict(REVIEW_CATS)
+GOOD_CATS = ("Best", "Great", "Brilliant", "Book", "Forced")     # no "better move" to suggest for these
+
+# A small opening book (normal chess / Blitz): popular lines, from-square to-square.  A move is "Book" while
+# the whole game so far follows one of these lines.
+OPENING_BOOK = """
+e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8
+e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4 e4d6
+e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6
+e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8e7
+e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6
+e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 d2d4 e5d4 f3d4
+e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5
+e2e4 e7e5 g1f3 d7d6 d2d4 g8f6 b1c3 b8d7
+e2e4 e7e5 f2f4 e5f4 g1f3 g7g5
+e2e4 e7e5 b1c3 g8f6 f2f4 d7d5
+e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1e3 e7e5
+e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7
+e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5
+e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 a7a6
+e2e4 c7c5 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4
+e2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3
+e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7
+e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6
+e2e4 e7e6 d2d4 d7d5 b1c3 f8b4 e4e5 c7c5
+e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6
+e2e4 c7c6 d2d4 d7d5 e4e5 c8f5 g1f3 e7e6
+e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6
+e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8
+e2e4 g8f6 e4e5 f6d5 d2d4 d7d6 g1f3
+d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3
+d2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3 e7e6 f1c4 c7c5
+d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5
+d2d4 d7d5 c1f4 g8f6 e2e3 c7c5 c2c3 b8c6 g1f3 e7e6
+d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5
+d2d4 g8f6 c1f4 e7e6 e2e3 c7c5 g1f3
+d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5
+d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5 e2e4 d5c3 b2c3 f8g7
+d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5
+d2d4 g8f6 c2c4 e7e6 g1f3 b7b6 g2g3 c8b7 f1g2 f8e7
+d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8
+d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6
+d2d4 f7f5 g2g3 g8f6 f1g2 e7e6 g1f3 f8e7
+c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5
+c2c4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2 f8g7
+g1f3 d7d5 g2g3 g8f6 f1g2 e7e6 e1g1 f8e7 d2d3
+"""
+
+
+def _book_prefixes():
+    sq = lambda t: (int(t[1]) - 1) * 8 + ord(t[0]) - 97
+    out = set()
+    for line in OPENING_BOOK.split("\n"):
+        moves = [(sq(m[:2]), sq(m[2:4])) for m in line.split()]
+        for k in range(1, len(moves) + 1):
+            out.add(tuple(moves[:k]))
+    return out
+
+
+BOOK_PREFIXES = _book_prefixes()
+
+
+def in_book(variant, moves, i):
+    """Is move i (0-based) still following one of the book lines?"""
+    return variant in ("normal", "blitz") and tuple((m[0], m[1]) for m in moves[:i + 1]) in BOOK_PREFIXES
 CLAMP = 1500                       # mate scores count as +-15 pawns when measuring how much a move lost
 
 
@@ -1393,7 +1457,9 @@ def classify_move(b, m, budget, last_to=None):
     second = _clamp(ranked[1][1]) if len(ranked) > 1 else best
     loss = max(0, best - played)
     best_txt = fmt_move(b, best_m)
-    if n <= 1 or loss <= 10:
+    if n <= 1:
+        return "Forced", loss, best_txt, list(best_m), played          # the only legal move
+    if loss <= 10:
         f, t, fl = m
         mover = b.turn
         piece = abs(b.sq[f])
@@ -1405,10 +1471,10 @@ def classify_move(b, m, budget, last_to=None):
             defended = b.attacked(t, mover)
             b.unmake(u)
             sacrifice = attacked and (not defended or vals[piece] >= 500)
-        if n > 1 and sacrifice and loss <= 25 and played >= -50 and best < 700:
+        if sacrifice and loss <= 25 and played >= -50 and best < 700:
             return "Brilliant", loss, best_txt, list(best_m), played
         recapture = last_to is not None and t == last_to
-        if n > 1 and best - second >= 150 and -300 < best < 600 and not recapture:
+        if best - second >= 150 and -300 < best < 600 and not recapture:
             return "Great", loss, best_txt, list(best_m), played                   # the only good move, and you found it
         return "Best", loss, best_txt, list(best_m), played
     if loss <= 50:
@@ -1521,7 +1587,10 @@ class GameReview:
             if getattr(self.game, "dead", False):
                 return                                       # the game was closed: stop working
             try:
-                self.results[i] = classify_move(b, m, per, last_to)
+                r = classify_move(b, m, per, last_to)
+                if r[0] != "Forced" and in_book(self.variant, self.moves, i):
+                    r = ("Book",) + tuple(r[1:])
+                self.results[i] = r
             except Exception as exc:                         # never let a review crash the game
                 print("review error:", exc)
                 self.results[i] = None
@@ -1543,7 +1612,7 @@ class GameReview:
         return c
 
     def rows(self):
-        return [(name, col, pygame.Rect(40, 150 + k * 40, BOARD_PX - 40, 36)) for k, (name, col) in
+        return [(name, col, pygame.Rect(40, 146 + k * 36, BOARD_PX - 40, 32)) for k, (name, col) in
                 enumerate(REVIEW_CATS)]
 
     def click(self, pos):
@@ -1583,12 +1652,13 @@ class GameReview:
             if sel:
                 pygame.draw.rect(s, col, r, 2, border_radius=6)
             pygame.draw.circle(s, col, (r.x + 20, r.centery), 9)
-            text(s, name, 26, (r.x + 40, r.y + 8), TEXT)
+            text(s, name, 26, (r.x + 40, r.y + 6), TEXT)
             text(s, str(cw[name]), 28, (box.x + 330, r.centery), col if cw[name] else MUTED, center=True)
             text(s, str(cb[name]), 28, (box.x + 560, r.centery), col if cb[name] else MUTED, center=True)
-        y = 150 + len(REVIEW_CATS) * 40 + 14
+        y = 146 + len(REVIEW_CATS) * 36 + 12
         if not self.sel:
-            text(s, "Brilliant: a good sacrifice   Great: the only good move   Miss: a winning chance let go", 18,
+            text(s, "Brilliant: a good sacrifice   Great: the only good move   Book: a known opening move   "
+                 "Forced: the only legal move   Miss: a winning chance let go", 16,
                  (box.centerx, y + 6), MUTED, center=True)
             return
         col = REVIEW_COLOR[self.sel]
@@ -1604,7 +1674,7 @@ class GameReview:
                     break
                 mv = self.texts[i] if i < len(self.texts) else "?"
                 line = "%d%s %s" % (i // 2 + 1, "." if side == 0 else "...", mv)
-                if cat not in ("Best", "Brilliant", "Great"):
+                if cat not in GOOD_CATS:
                     line += "  (best %s, -%.1f)" % (best_txt, loss / 100)
                 text(s, line[:40], 19, (x, yy), TEXT)
                 yy += 21
@@ -5719,6 +5789,14 @@ def draw_badge(s, cat, center, r):
     elif cat == "Good":                                   # a check mark
         pygame.draw.lines(s, (255, 255, 255), False, [(x - r * .45, y), (x - r * .1, y + r * .4),
                                                       (x + r * .5, y - r * .4)], w)
+    elif cat == "Book":                                   # an open book
+        pw, ph = r * 0.5, r * 0.7
+        pygame.draw.rect(s, (255, 255, 255), (x - pw - 1, y - ph / 2, pw, ph))
+        pygame.draw.rect(s, (255, 255, 255), (x + 1, y - ph / 2, pw, ph))
+    elif cat == "Forced":                                 # an arrow: no choice
+        pygame.draw.polygon(s, (255, 255, 255), [(x - r * .5, y - r * .2), (x, y - r * .2), (x, y - r * .5),
+                                                 (x + r * .55, y), (x, y + r * .5), (x, y + r * .2),
+                                                 (x - r * .5, y + r * .2)])
     elif cat == "Miss":                                   # a cross
         pygame.draw.line(s, (255, 255, 255), (x - r * .4, y - r * .4), (x + r * .4, y + r * .4), w)
         pygame.draw.line(s, (255, 255, 255), (x - r * .4, y + r * .4), (x + r * .4, y - r * .4), w)
@@ -5733,7 +5811,9 @@ class ReplayView(Game2P):
     ARROW_COL = (80, 140, 230, 175)
     NAV = [("|<", pygame.Rect(760, 596, 52, 40)), ("<", pygame.Rect(818, 596, 52, 40)),
            (">", pygame.Rect(876, 596, 52, 40)), (">|", pygame.Rect(934, 596, 52, 40))]
-    LIST_TOP, LIST_BOTTOM, ROW = 296, 586, 21
+    LIST_TOP, LIST_BOTTOM, ROW = 310, 586, 21
+    ARROWS_TGL = pygame.Rect(760, 282, 112, 22)
+    ICONS_TGL = pygame.Rect(878, 282, 112, 22)
 
     is_replay = True
 
@@ -5747,6 +5827,9 @@ class ReplayView(Game2P):
         self.idx = 0
         self.scroll = 0
         self.analyzer = None
+        st = load_settings()                                   # remembered between replays
+        self.show_arrows = st.get("replay_arrows", True)
+        self.show_icons = st.get("replay_icons", True)
         saved = record.get("analysis")
         if saved and len(saved) == len(self.all_moves):
             self.done_analysis = saved
@@ -5795,9 +5878,6 @@ class ReplayView(Game2P):
     def current(self):
         return self.analysis[self.idx - 1] if 0 < self.idx <= len(self.analysis) else None
 
-    def plan_clear(self):                                     # left clicks don't wipe the best-move arrow
-        self.marks, self.rdrag = frozenset(), None
-
     # input
     def replay_key(self, e):
         k = {pygame.K_LEFT: -1, pygame.K_RIGHT: 1, pygame.K_UP: -2, pygame.K_DOWN: 2}.get(e.key)
@@ -5813,6 +5893,14 @@ class ReplayView(Game2P):
         return False
 
     def click(self, pos):
+        if self.ARROWS_TGL.collidepoint(pos):
+            self.show_arrows = not self.show_arrows
+            save_settings(replay_arrows=self.show_arrows)
+            return
+        if self.ICONS_TGL.collidepoint(pos):
+            self.show_icons = not self.show_icons
+            save_settings(replay_icons=self.show_icons)
+            return
         for i, (rect_w, rect_b) in self.list_rects():
             for k, r in ((2 * i + 1, rect_w), (2 * i + 2, rect_b)):
                 if r and r.collidepoint(pos):
@@ -5842,11 +5930,11 @@ class ReplayView(Game2P):
     def draw(self, s):
         a = self.current()
         mine = self.arrows
-        if a and a[0] not in ("Best", "Great", "Brilliant") and len(a) > 3 and a[3]:
+        if self.show_arrows and a and a[0] not in GOOD_CATS and len(a) > 3 and a[3]:
             self.arrows = mine | {tuple(a[3][:2])}           # the better move, as a blue arrow
         super().draw(s)
         self.arrows = mine
-        if a and self.idx:                                     # rating badge on the square the piece went to
+        if a and self.idx and self.show_icons:                 # rating badge on the square the piece went to
             x, y = self.sq_to_xy(self.all_moves[self.idx - 1][1])
             draw_badge(s, a[0], (x + self.cell - self.cell // 6, y + self.cell // 6), max(9, self.cell // 6))
 
@@ -5896,7 +5984,7 @@ class ReplayView(Game2P):
             if a:
                 draw_badge(s, a[0], (px + 10, y + 38), 10)
                 text(s, a[0], 24, (px + 26, y + 28), REVIEW_COLOR[a[0]])
-                if a[0] not in ("Best", "Great", "Brilliant"):
+                if a[0] not in GOOD_CATS:
                     text(s, "best was %s (-%.1f)" % (a[2], a[1] / 100), 19, (px, y + 56), MUTED)
         # rating counts for both sides
         y = 234
@@ -5907,9 +5995,12 @@ class ReplayView(Game2P):
             for name, col in REVIEW_CATS:
                 c = sum(1 for i in range(side, len(self.analysis), 2)
                         if self.analysis[i] and self.analysis[i][0] == name)
-                pygame.draw.circle(s, col, (x + 6, y + side * 22 + 8), 6)
-                text(s, str(c), 18, (x + 14, y + side * 22), TEXT if c else MUTED)
-                x += 30
+                pygame.draw.circle(s, col, (x + 5, y + side * 22 + 8), 5)
+                text(s, str(c), 16, (x + 12, y + side * 22 + 1), TEXT if c else MUTED)
+                x += 24
+        for r, label, on in ((self.ARROWS_TGL, "Arrows", self.show_arrows), (self.ICONS_TGL, "Icons", self.show_icons)):
+            pygame.draw.rect(s, ACCENT if on else (68, 64, 60), r, border_radius=6)
+            text(s, "%s: %s" % (label, "on" if on else "off"), 18, r.center, TEXT, center=True)
         # move list with rating dots
         for i, (rw, rb) in self.list_rects():
             text(s, "%d." % (i + 1), 18, (px, rw.y + 2), MUTED)
@@ -5919,7 +6010,7 @@ class ReplayView(Game2P):
                 if k == self.idx:
                     pygame.draw.rect(s, (70, 66, 60), r, border_radius=4)
                 an = self.analysis[k - 1] if k - 1 < len(self.analysis) else None
-                if an:
+                if an and self.show_icons and an[0] in REVIEW_COLOR:
                     pygame.draw.circle(s, REVIEW_COLOR[an[0]], (r.x + 6, r.centery), 5)
                 mv = self.texts[k - 1] if k - 1 < len(self.texts) else ""
                 text(s, mv[:10], 18, (r.x + 14, r.y + 2), TEXT)
