@@ -5926,7 +5926,8 @@ class ReplayView(Game2P):
 
     def buttons(self):
         return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Flip board", pygame.Rect(975, 650, 205, 40)),
-                ("Rename" if self.saved_path else "Save", pygame.Rect(760, 700, 205, 40))] + self.NAV
+                ("Rename" if self.saved_path else "Save", pygame.Rect(760, 700, 205, 40)),
+                ("Analyze", pygame.Rect(975, 700, 205, 40))] + self.NAV
 
     def press(self, label):
         jumps = {"|<": 0, "<": self.idx - 1, ">": self.idx + 1, ">|": len(self.all_moves)}
@@ -6031,6 +6032,308 @@ class ReplayView(Game2P):
                 text(s, mv[:9], 20, (r.x + 16, r.y + 3), TEXT)
         for lab, rect in self.buttons():
             button(s, rect, lab)
+
+
+class AnalysisView(Game2P):
+    """Analysis board: set up any position (or start from a replay), play moves for both sides, and see the
+    engine's evaluation, best moves and a best-move arrow update live."""
+    back_to = "menu"
+    ARROW_COL = (80, 140, 230, 175)
+    MAX_DEPTH, TIME_LIMIT = 4, 6.0         # the evaluation keeps searching deeper for up to TIME_LIMIT seconds
+    PALETTE = [KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN]
+    CELL = 58
+
+    def __init__(self, glyphs, variant="normal", board=None, back_to="menu", return_game=None):
+        if variant not in LAN_VARIANTS:
+            variant = "normal"
+        super().__init__(glyphs, variant, ELOS[0], 1)
+        self.back_to, self.return_game = back_to, return_game
+        self.title = "Analysis board"
+        self.edit, self.tool, self.edit_side, self.message = False, None, 1, ""
+        self.undo_stack, self.redo_stack = [], []
+        self.show_arrow = True
+        self.over = None
+        self.eval, self.eval_gen = None, 0
+        if board is not None:
+            b = board.copy()
+            b.history = [b.key()]
+            self.board = b
+        self.after_change()
+
+    # ---- position bookkeeping
+    def after_change(self):
+        b = self.board
+        self.legal = b.legal()
+        self.sel, self.sel_moves, self.choice, self.anim = None, [], None, None
+        self.result = None
+        self.over = None if self.legal else ("Checkmate - %s wins" % ("Black" if b.turn == 1 else "White")
+                                             if b.in_check() else "Stalemate")
+        self.start_eval()
+
+    def snapshot(self):
+        b = self.board.copy()
+        b.history = list(self.board.history)
+        return b, list(self.log), self.last, list(self.moves)
+
+    def restore(self, snap):
+        b, log, last, moves = snap
+        self.board, self.log, self.last, self.moves = b, log, last, moves
+        self.after_change()
+
+    def play(self, m):
+        self.undo_stack.append(self.snapshot())
+        self.redo_stack = []
+        super().play(m)
+        self.over, self.result = self.result, None          # shown in the panel, not as a game-over overlay
+        self.legal = self.board.legal()
+        self.start_eval()
+
+    def undo(self):
+        if self.undo_stack:
+            self.redo_stack.append(self.snapshot())
+            self.restore(self.undo_stack.pop())
+
+    def redo(self):
+        if self.redo_stack:
+            self.undo_stack.append(self.snapshot())
+            self.restore(self.redo_stack.pop())
+
+    def review_buttons(self):
+        return []
+
+    def update(self):
+        self.animating()                     # no bot: you move both sides
+
+    def replay_key(self, e):                 # Left / Right = undo / redo
+        if e.key == pygame.K_LEFT:
+            self.undo()
+        elif e.key == pygame.K_RIGHT:
+            self.redo()
+        else:
+            return False
+        return True
+
+    # ---- evaluation (background thread, deeper and deeper)
+    def start_eval(self):
+        self.eval_gen += 1
+        gen, b = self.eval_gen, self.board.copy()
+        self.eval = {"depth": 0, "lines": [], "turn": b.turn}
+        if not self.legal or self.edit:
+            return
+
+        def work():
+            end = time.time() + self.TIME_LIMIT
+            mate = mate_in_one(b)
+            for depth in range(1, self.MAX_DEPTH + 1):
+                if gen != self.eval_gen or self.dead:
+                    return
+                try:
+                    sc = root_scores(b, depth, end)
+                except Timeout:
+                    return
+                if mate is not None:
+                    sc[mate] = MATE - 1
+                lines = sorted(sc.items(), key=lambda kv: -kv[1])[:3]
+                if gen == self.eval_gen:
+                    self.eval = {"depth": depth, "turn": b.turn,
+                                 "lines": [(m, s, fmt_move(b, m)) for m, s in lines]}
+                if time.time() > end or abs(lines[0][1]) > MATE - 100:
+                    return
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def score_text(s):
+        """Score for the side to move -> '+1.4' / 'M3' / '-M2'."""
+        if abs(s) > MATE - 1000:
+            n = (MATE - abs(s) + 1) // 2
+            return ("M%d" if s > 0 else "-M%d") % max(1, n)
+        return "%+.1f" % (s / 100)
+
+    def white_score(self):
+        e = self.eval
+        if self.over:
+            if self.over.startswith("Checkmate"):
+                return MATE if "White wins" in self.over else -MATE
+            return 0
+        if not e or not e["lines"]:
+            return None
+        return e["lines"][0][1] * e["turn"]
+
+    # ---- editing
+    def palette_rects(self):
+        out = []
+        for row, color in enumerate((1, -1)):
+            for k, kind in enumerate(self.PALETTE):
+                out.append((color * kind, pygame.Rect(760 + k * (self.CELL + 4), 250 + row * (self.CELL + 6),
+                                                      self.CELL, self.CELL)))
+        out.append((0, pygame.Rect(760 + 6 * (self.CELL + 4), 250, 50, 2 * self.CELL + 6)))   # eraser
+        return out
+
+    def start_edit(self):
+        self.edit, self.tool, self.message = True, None, "Pick a piece, then click squares. Right-click: planning."
+        self.edit_side = self.board.turn
+        self.sel, self.sel_moves, self.choice = None, [], None
+        self.eval = None
+        self.eval_gen += 1
+
+    def finish_edit(self):
+        b = self.board
+        sq = b.sq
+        kings = {c: [i for i, p in enumerate(sq) if p == c * KING] for c in (1, -1)}
+        if len(kings[1]) != 1 or len(kings[-1]) != 1:
+            self.message = "Each side needs exactly one king."
+            return
+        if any(abs(sq[i]) == PAWN and i // b.cols in (0, b.rows - 1) for i in range(len(sq))):
+            self.message = "Pawns can't stand on the first or last rank."
+            return
+        b.kings = {1: kings[1][0], -1: kings[-1][0]}
+        b.turn = self.edit_side
+        if b.attacked(b.kings[-b.turn], b.turn):
+            self.message = "The side that isn't moving is in check - that can't happen."
+            return
+        castle = ""
+        if not b.military:                     # castling allowed when king and rook are on their home squares
+            for color, home, (kr, qr), (kc, qc) in ((1, 4, (7, 0), ("K", "Q")), (-1, 60, (63, 56), ("k", "q"))):
+                if sq[home] == color * KING:
+                    castle += (kc if sq[kr] == color * ROOK else "") + (qc if sq[qr] == color * ROOK else "")
+        b.castle, b.ep, b.halfmove, b.cd = frozenset(castle), -1, 0, {}
+        b.history = [b.key()]
+        self.edit, self.message = False, ""
+        self.undo_stack, self.redo_stack, self.log, self.moves, self.last = [], [], [], [], None
+        self.after_change()
+
+    def set_board(self, empty):
+        self.board = Board({"military": "military", "army": "army", "fullarmy": "fullarmy"}.get(self.variant, "normal"))
+        if empty:
+            self.board.sq = [0] * len(self.board.sq)
+        self.edit_side = 1
+        self.last = None
+
+    def click(self, pos):
+        if self.edit:
+            for val, r in self.palette_rects():
+                if r.collidepoint(pos):
+                    self.tool = val
+                    return
+            i = self.pos_to_sq(pos)
+            if i is not None and self.tool is not None:
+                if abs(self.tool) == KING:          # only one king per side
+                    for j, p in enumerate(self.board.sq):
+                        if p == self.tool:
+                            self.board.sq[j] = 0
+                self.board.sq[i] = self.tool
+            return
+        if self.over:
+            return
+        self.human = self.board.turn          # you move whichever side is to move
+        super().click(pos)
+
+    # ---- buttons
+    def buttons(self):
+        if self.edit:
+            return [("Start position", pygame.Rect(760, 400, 205, 40)), ("Empty board", pygame.Rect(975, 400, 205, 40)),
+                    ("White to move" if self.edit_side == 1 else "Black to move", pygame.Rect(760, 450, 205, 40)),
+                    ("Done", pygame.Rect(975, 450, 205, 40)),
+                    ("Menu", pygame.Rect(760, 700, 205, 40)), ("Flip board", pygame.Rect(975, 700, 205, 40))]
+        return [("Undo", pygame.Rect(760, 596, 205, 40)), ("Redo", pygame.Rect(975, 596, 205, 40)),
+                ("Edit position", pygame.Rect(760, 650, 205, 40)), ("Flip board", pygame.Rect(975, 650, 205, 40)),
+                ("Menu", pygame.Rect(760, 700, 205, 40)),
+                ("Arrow: on" if self.show_arrow else "Arrow: off", pygame.Rect(975, 700, 205, 40))]
+
+    def press(self, label):
+        if label == "Undo":
+            self.undo()
+        elif label == "Redo":
+            self.redo()
+        elif label == "Edit position":
+            self.start_edit()
+        elif label in ("Start position", "Empty board"):
+            self.set_board(label == "Empty board")
+        elif label in ("White to move", "Black to move"):
+            self.edit_side = -self.edit_side
+        elif label == "Done":
+            self.finish_edit()
+        elif label.startswith("Arrow"):
+            self.show_arrow = not self.show_arrow
+        else:
+            return super().press(label)
+        return label
+
+    # ---- drawing
+    def draw(self, s):
+        mine = self.arrows
+        e = self.eval
+        if self.show_arrow and not self.edit and not self.over and e and e["lines"]:
+            m = e["lines"][0][0]
+            self.arrows = mine | {(m[0], m[1])}              # the engine's best move, as a blue arrow
+        super().draw(s)
+        self.arrows = mine
+        if self.edit and self.tool is not None:              # the piece you're placing follows the mouse
+            mx, my = mouse_pos()
+            if self.pos_to_sq((mx, my)) is not None:
+                if self.tool:
+                    img = self.piece_img(self.tool)
+                    img.set_alpha(150)
+                    s.blit(img, img.get_rect(center=(mx, my)))
+                    img.set_alpha(255)
+                else:
+                    pygame.draw.line(s, ERR, (mx - 12, my - 12), (mx + 12, my + 12), 4)
+                    pygame.draw.line(s, ERR, (mx - 12, my + 12), (mx + 12, my - 12), 4)
+
+    def draw_panel(self, s):
+        px = 760
+        pygame.draw.rect(s, PANEL, (px - 10, 0, WIN_W - px + 10, H))
+        text(s, self.title, 32, (px, 14))
+        text(s, dict(VARIANTS).get(self.variant, "") + ("  -  editing" if self.edit else ""), 22, (px, 50), MUTED)
+        # evaluation bar (White's view)
+        ws = self.white_score()
+        bar = pygame.Rect(px, 80, 420, 26)
+        pygame.draw.rect(s, (30, 30, 30), bar, border_radius=6)
+        if ws is not None:
+            frac = 0.5 + max(-1000, min(1000, ws if abs(ws) < MATE - 1000 else (1000 if ws > 0 else -1000))) / 2000
+            pygame.draw.rect(s, (240, 240, 235), (bar.x, bar.y, int(bar.w * frac), bar.h), border_radius=6)
+            label = self.score_text(ws)
+            text(s, label, 22, (bar.x + 8, bar.y + 4) if ws >= 0 else (bar.right - 8, bar.y + 4),
+                 (30, 30, 30) if ws >= 0 else (235, 235, 230), right=ws < 0)
+        pygame.draw.line(s, ACCENT, (bar.centerx, bar.y - 3), (bar.centerx, bar.bottom + 3), 1)
+        b = self.board
+        if self.edit:
+            text(s, self.message, 18, (px, 120), ERR if "n't" in self.message or "needs" in self.message else MUTED)
+            text(s, "Pieces", 22, (px, 222), MUTED)
+            for val, r in self.palette_rects():
+                pygame.draw.rect(s, ACCENT if self.tool == val else (60, 57, 54), r, border_radius=8)
+                if val:
+                    img = pygame.transform.smoothscale(self.piece_img(val), (r.w - 6, r.w - 6))
+                    s.blit(img, img.get_rect(center=r.center))
+                else:
+                    text(s, "Erase", 18, r.center, TEXT, center=True)
+        else:
+            status = self.over or ("%s to move%s" % ("White" if b.turn == 1 else "Black", " - check!" if b.in_check()
+                                                     else ""))
+            text(s, status, 26, (px, 118), ACCENT)
+            e = self.eval
+            if e and e["lines"]:
+                text(s, "Best moves (depth %d)" % e["depth"], 20, (px, 152), MUTED)
+                for k, (m, sc, txt) in enumerate(e["lines"]):
+                    y = 176 + k * 28
+                    text(s, "%d. %s" % (k + 1, txt), 24, (px, y), TEXT)
+                    text(s, self.score_text(sc * e["turn"]), 24, (px + 300, y), TEXT if k == 0 else MUTED)
+            elif not self.over:
+                text(s, "Thinking...", 20, (px, 152), MUTED)
+            text(s, "Moves", 20, (px, 268), MUTED)
+            rows = [self.log[i:i + 2] for i in range(0, len(self.log), 2)]
+            y = 292
+            n_show = max(1, (586 - y) // 22)
+            for n, pair in enumerate(rows[-n_show:], max(1, len(rows) - n_show + 1)):
+                text(s, "%d." % n, 22, (px, y), MUTED)
+                text(s, pair[0], 22, (px + 50, y))
+                if len(pair) > 1:
+                    text(s, pair[1], 22, (px + 200, y))
+                y += 22
+            if not self.log:
+                text(s, "Make moves for either side, or press Edit position.", 18, (px, y), MUTED)
+        for label, r in self.buttons():
+            button(s, r, label, label.startswith("Arrow") and self.show_arrow)
 
 
 class Replay4View(SpecGame4P):
@@ -6584,6 +6887,7 @@ class App:
     TOURN_RECT = pygame.Rect(80, 672, 190, 46)
     NAME_RECT = pygame.Rect(20, 16, 250, 40)
     SAVED_RECT = pygame.Rect(W - 230, 64, 210, 40)
+    ANALYSIS_RECT = pygame.Rect(80 + 3 * 210, 222, 190, 48)
 
     def open_tournament(self):
         if self.tclient:
@@ -6680,6 +6984,10 @@ class App:
         """Back out of the current game: LAN games hang up and return to the LAN / Challenges screen.
         A tournament match that is still being played is only set aside: it keeps running and you can return."""
         g = self.game
+        if getattr(g, "return_game", None) is not None:     # analysis opened from a replay: back to it
+            g.dead = True
+            self.game = g.return_game
+            return
         if getattr(g, "tournament", False) and not g.result:
             self.parked, self.game = g, None
             self.state = "tournament"
@@ -6725,6 +7033,7 @@ class App:
         text(s, "PYGAME CHESS", 72, (W // 2, 60), TEXT, center=True)
         button(s, self.FS_RECT, "Fullscreen (F11)", self.is_fullscreen())
         button(s, self.SAVED_RECT, "Saved games")
+        button(s, self.ANALYSIS_RECT, "Analysis board")
         if self.name_edit is None:
             button(s, self.NAME_RECT, "Name: " + my_name())
         else:                              # typing a new name
@@ -6773,6 +7082,9 @@ class App:
         if self.SAVED_RECT.collidepoint(pos):
             self.saved_screen.open()
             return
+        if self.ANALYSIS_RECT.collidepoint(pos):
+            self.begin_net_game(AnalysisView(self.glyphs, self.variant))
+            return
         if self.FS_RECT.collidepoint(pos):
             self.toggle_fullscreen()
             return
@@ -6818,6 +7130,9 @@ class App:
             if rect.collidepoint(pos):
                 if label in ("Save", "Rename"):
                     self.save_prompt(self.game)
+                    return
+                if label == "Analyze":              # replay -> analysis board at this position, and back
+                    self.game = AnalysisView(self.glyphs, self.game.variant, self.game.board, return_game=self.game)
                     return
                 self.game.press(label)
                 if label == "Menu":
