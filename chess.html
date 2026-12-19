@@ -2289,6 +2289,13 @@ const Online = {
     if (this.ws) { const ws = this.ws; this.ws = null; try { ws.close(); } catch (e) {} }
     this.waiters.splice(0).forEach(f => f(false));
   },
+  beat() { if (this.ws && this.ws.readyState === 1) try { this.ws.send(JSON.stringify({type: "HEARTBEAT"})); } catch (e) {} },
+  // Background tabs get their timers slowed down, so the relay may drop us there: reconnect as soon as the tab is back.
+  wake() {
+    if (document.hidden || !settings.online) return;
+    if (this.ws) { this.beat(); return; }
+    if (this.state === "error") { this.retry = 0; this.diag("tab visible again - reconnecting"); this.start(); }
+  },
   diag(what) { try { console.info("[pgc online] " + what); } catch (e) {} },
   start() {
     if (this.ws) return;
@@ -2319,7 +2326,8 @@ const Online = {
       this.waiters.splice(0).forEach(f => f(false));
       if (settings.online) setTimeout(() => { if (settings.online && !this.ws && this.state === "error") this.start(); }, Math.min(30000, 3000 * ++this.retry));
     };
-    this.hb = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({type: "HEARTBEAT"})); }, 5000);
+    // the public relay drops a connection after ~10-15 s without a heartbeat
+    this.hb = setInterval(() => this.beat(), 3000);
   },
   stop() {
     settings.online = false; saveSettings(); this.state = "off"; this.error = ""; clearTimeout(this.openTimer);
@@ -3870,6 +3878,9 @@ function netOverlay() {
   }
 }
 if (settings.online && Online.supported()) setTimeout(() => Online.start(), 500);
+document.addEventListener("visibilitychange", () => Online.wake());
+window.addEventListener("pageshow", () => Online.wake());
+window.addEventListener("focus", () => Online.wake());
 setInterval(() => {                                   // a hidden tab gets no animation frames: keep the games running
   if (!document.hidden) return;
   try { netTick(); if (screen.update) screen.update(); netAfter(); } catch (e) { console.error(e); }
