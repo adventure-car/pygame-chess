@@ -14,6 +14,9 @@ import socket
 import atexit
 import math
 import ipaddress
+import base64
+import hashlib
+import struct
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2893,8 +2896,31 @@ class Listener:
                     break
                 time.sleep(0.2)
                 continue
+            threading.Thread(target=self._sniff, args=(c, a), daemon=True).start()
+
+    def _sniff(self, c, a):
+        """A browser (chess.html) opens with an HTTP request for a WebSocket; the Python game sends JSON."""
+        try:
+            c.settimeout(3.0)
+            head, end = b"", time.time() + 3.0
+            while len(head) < 4 and b"GET "[:len(head)] == head and time.time() < end:
+                head = c.recv(4, socket.MSG_PEEK)
+                if not head:
+                    raise OSError("closed")
+                if len(head) < 4:
+                    time.sleep(0.05)
+            if head == b"GET ":
+                c = ws_handshake(c)
             c.settimeout(None)
-            self.q.put((c, a))
+        except socket.timeout:
+            c.settimeout(None)            # a quiet client: treat it as a normal connection
+        except OSError:
+            try:
+                c.close()
+            except OSError:
+                pass
+            return
+        self.q.put((c, a))
 
     def get(self):
         try:
@@ -2908,6 +2934,118 @@ class Listener:
             self.sock.close()
         except OSError:
             pass
+
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+BROWSER_CODE = re.compile(r"[a-z0-9]{3}-[a-z0-9]{3}")
+
+
+def is_browser_code(s):
+    """Browser players (chess.html) get a code like k3m-9q2 instead of an address; they have to connect to you."""
+    return bool(BROWSER_CODE.fullmatch(s.strip().lower()))
+
+
+def ws_handshake(sock):
+    """Answer a browser's WebSocket upgrade request; returns a socket-like object for Peer."""
+    data = b""
+    while b"\r\n\r\n" not in data:
+        chunk = sock.recv(4096)
+        if not chunk or len(data) > 16384:
+            raise OSError("bad request")
+        data += chunk
+    key = None
+    for line in data.split(b"\r\n\r\n", 1)[0].decode("latin-1").split("\r\n")[1:]:
+        k, _, v = line.partition(":")
+        if k.strip().lower() == "sec-websocket-key":
+            key = v.strip()
+    if not key:
+        sock.sendall(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+                     b"This is a Pygame Chess player. Open chess.html and challenge this address from there.\n")
+        raise OSError("not a WebSocket request")
+    accept = base64.b64encode(hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+    sock.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                  "Sec-WebSocket-Accept: %s\r\n\r\n" % accept).encode("ascii"))
+    return WSSocket(sock)
+
+
+class WSSocket:
+    """A browser connection: looks like a plain socket to Peer, with one JSON message per WebSocket frame."""
+
+    def __init__(self, sock):
+        self.sock = sock
+        self.wlock = threading.Lock()
+
+    def setsockopt(self, *args):
+        self.sock.setsockopt(*args)
+
+    def settimeout(self, t):
+        self.sock.settimeout(t)
+
+    def getpeername(self):
+        return self.sock.getpeername()
+
+    def _frame(self, op, payload):
+        n = len(payload)
+        if n < 126:
+            head = struct.pack("!BB", 0x80 | op, n)
+        elif n < 65536:
+            head = struct.pack("!BBH", 0x80 | op, 126, n)
+        else:
+            head = struct.pack("!BBQ", 0x80 | op, 127, n)
+        with self.wlock:
+            self.sock.sendall(head + payload)
+
+    def sendall(self, data):
+        for line in data.decode("utf-8").splitlines():
+            if line:
+                self._frame(0x1, line.encode("utf-8"))
+
+    def _recv(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise OSError("closed")
+            buf += chunk
+        return buf
+
+    def makefile(self, *args, **kwargs):
+        return self._lines()
+
+    def _lines(self):
+        parts = []
+        while True:
+            b1, b2 = self._recv(2)
+            op, n = b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._recv(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._recv(8))[0]
+            if n > 1 << 22:
+                return
+            mask = self._recv(4) if b2 & 0x80 else None
+            data = self._recv(n)
+            if mask:
+                data = bytes(c ^ mask[i % 4] for i, c in enumerate(data))
+            if op == 0x8:                 # close
+                return
+            if op == 0x9:                 # ping
+                self._frame(0xA, data)
+            elif op in (0x0, 0x1):
+                parts.append(data)
+                if b1 & 0x80:
+                    yield b"".join(parts).decode("utf-8", "replace") + "\n"
+                    parts = []
+
+    def shutdown(self, how):
+        try:
+            self._frame(0x8, b"")
+        except OSError:
+            pass
+        self.sock.shutdown(how)
+
+    def close(self):
+        self.sock.close()
 
 
 CHAT_MAX = 150
@@ -3935,6 +4073,10 @@ class Lobby:
             return
         addrs = {}
         for i in used:
+            if is_browser_code(self.slots[i].text):
+                self.say("%s is a browser player's code - the Python version can't reach browsers. Ask them to "
+                         "challenge you at your address instead." % self.slots[i].text.strip(), ERR)
+                return
             try:
                 addrs[i] = parse_address(self.slots[i].text)
             except ValueError:
@@ -3981,6 +4123,9 @@ class Lobby:
     def start_watch(self):
         w = self.watch
         if w.state:
+            return
+        if is_browser_code(w.text):
+            self.say("That's a browser player's code - only the browser version can watch through it.", ERR)
             return
         try:
             host, port = parse_address(w.text)
@@ -4329,6 +4474,19 @@ class Inbox:
             g.add_spectator(e["peer"], who)
             self.toast = ("%s is watching your game" % who, time.time() + 4)
 
+    def t_join(self, e, msg):
+        """A browser player wants a seat in the tournament we are organizing."""
+        td = self.app.td
+        if msg.get("proto") != NET_PROTO:
+            self.remove(e, {"type": "decline", "reason": "different game version"})
+        elif not td or td.phase != "inviting":
+            self.remove(e, {"type": "decline", "reason": "no tournament there is waiting for players"})
+        elif td.add_joiner(e["peer"], msg) is None:
+            self.remove(e, {"type": "decline", "reason": "the tournament is full"})
+        else:
+            self.entries.remove(e)                  # the tournament owns this connection now
+            self.toast = ("%s joined your tournament" % str(msg.get("name") or e["peer"].addr)[:20], time.time() + 4)
+
     def pump(self):
         if self.listener:
             while True:
@@ -4357,6 +4515,8 @@ class Inbox:
                 if e["msg"] is None:
                     if t == "spectate":
                         self.spectate(e, msg)
+                    elif t == "t_join":
+                        self.t_join(e, msg)
                     elif t in ("challenge", "t_invite") and (self.busy() or len(self.ready()) >= self.MAX):
                         self.remove(e, {"type": "decline", "reason": "busy"})
                     elif t == "t_invite" and valid_tinvite(msg):
@@ -4916,6 +5076,10 @@ class TournamentDirector:
             txt = self.texts[i].strip()
             if not txt:
                 continue
+            if is_browser_code(txt):
+                self.say("Slot %d: '%s' is a browser code - browser players join with Join a tournament "
+                         "(leave their box empty)" % (i + 1, txt), ERR)
+                return
             try:
                 host, port = parse_address(txt)
             except ValueError:
@@ -4924,7 +5088,7 @@ class TournamentDirector:
             self.invites[i] = {"state": "connecting", "peer": None, "name": "", "note": "Connecting..."}
             threading.Thread(target=self._connect, args=(i, host, port), daemon=True).start()
         self.phase = "inviting"
-        self.say("Sending invitations..." if self.invites else "No addresses - starting with bots only.")
+        self.say("Sending invitations..." if self.invites else self.open_note())
 
     def _connect(self, i, host, port):
         try:
@@ -4975,15 +5139,48 @@ class TournamentDirector:
                 if t == "t_accept" and inv["state"] == "waiting":
                     inv["state"], inv["name"] = "accepted", str(msg.get("name") or p.addr)[:16]
                     inv["note"] = "Joined - " + inv["name"]
-                    p.send({"type": "t_state", "state": self.preview_state()})
+                    self.push_preview()
                 elif t in ("decline", "_closed"):
                     inv["state"], inv["note"] = "declined", "Left" if t == "_closed" else \
                         ("Busy" if msg.get("reason") == "busy" else "Declined")
                     p.close()
                     inv["peer"] = None
         if self.phase == "inviting" and not self.pending():
-            if all(inv["state"] == "accepted" for inv in self.invites.values()):
+            if all(inv["state"] == "accepted" for inv in self.invites.values()) and not self.free_slots():
                 self.start()
+            elif self.invites and self.status.startswith("Sending"):
+                self.say(self.open_note())
+
+    def open_note(self):
+        return "Empty seats can be joined from the browser version (Join a tournament, your address) - " \
+               "or press Start and bots fill them." if self.free_slots() else ""
+
+    def free_slots(self):
+        """Seats nobody was invited to: a browser player can take one with t_join."""
+        return [i for i in range(self.n_players()) if not (self.me_playing and i == 0) and i not in self.invites]
+
+    def push_preview(self):
+        st = self.preview_state()
+        for inv in self.invites.values():
+            if inv["state"] == "accepted" and inv["peer"]:
+                inv["peer"].send({"type": "t_state", "state": st})
+
+    def add_joiner(self, peer, msg):
+        """A browser player asked to join: give them the first empty seat.  Returns the seat or None."""
+        free = self.free_slots()
+        if self.phase != "inviting" or not free:
+            return None
+        i, name = free[0], clean_name(str(msg.get("name") or peer.addr)) or peer.addr
+        self.invites[i] = {"state": "accepted", "peer": peer, "name": name[:16], "note": "Joined - " + name[:16]}
+        peer.send({"type": "t_joined", "proto": NET_PROTO, "name": self.me.name, "variant": self.v, "teams": self.tm,
+                   "rounds": self.rounds, "slot": i, "players": self.n_players()})
+        self.push_preview()
+        self.note("%s joined" % name[:16])
+        if not self.pending() and not self.free_slots():
+            self.start()
+        else:
+            self.say(self.open_note())
+        return i
 
     def preview_state(self):
         names = []
