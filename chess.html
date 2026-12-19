@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 1;
+var PGC_VERSION = 2;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -1052,7 +1052,7 @@ canvas.addEventListener("pointerup", e => { if (e.button === 2 && screen.rightUp
 canvas.addEventListener("wheel", e => { if (screen.wheel) { screen.wheel(e.deltaY > 0 ? -1 : 1); e.preventDefault(); } }, {passive: false});
 window.addEventListener("keydown", e => {
   if (prompt.open) return;
-  if (e.key === "F11" || (e.key.toLowerCase() === "f" && screen.isGame)) { toggleFullscreen(); e.preventDefault(); return; }
+  if (e.key === "F11" || (e.key.toLowerCase() === "f" && screen.isGame && !screen.chatFocus)) { toggleFullscreen(); e.preventDefault(); return; }
   if (screen.key && screen.key(e)) { e.preventDefault(); return; }
   if (e.key === "Escape" && screen.back) screen.back();
 });
@@ -1542,7 +1542,7 @@ class Game2 extends BoardScreen {
     this.drawPanel();
     this.drawChoice();
     if (this.result && !this.anim) {
-      if (this.showReview && this.review) this.review.draw(); else overlay(this.result, "Restart for a rematch, or go back to the menu");
+      if (this.showReview && this.review) this.review.draw(); else overlay(this.result, this.hint || "Restart for a rematch, or go back to the menu");
       for (const [label, r] of this.reviewButtons()) button(r, label);
     }
   }
@@ -1555,23 +1555,32 @@ class Game2 extends BoardScreen {
   drawPanel() {
     const px = 760; this.panelBg();
     text(this.title, 34, px, 22);
-    text(this.two ? "Two players - pass and play" : "Bot - Elo " + this.elo, 26, px, 62, MUTED);
+    text(this.subtitle(), 26, px, 62, MUTED);
     const opp = -this.human, me = this.human;
     if (this.blitz) {
       const fmt = t => { t = Math.max(0, t); return t >= 10 ? Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0") : Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0"); };
-      const [la, lb] = this.two ? [this.flip ? "White" : "Black", this.flip ? "Black" : "White"] : ["Bot", "You"];
-      const [sa, sb] = this.two ? (this.flip ? [1, -1] : [-1, 1]) : [opp, me];
+      const [[la, sa], [lb, sb]] = this.clockRows(opp, me);
       text(la + " " + fmt(this.clock[sa]), 34, px, 100, this.board.turn === sa ? TEXT : MUTED);
       text(lb + " " + fmt(this.clock[sb]), 34, px, 135, this.board.turn === sb ? TEXT : MUTED);
     }
     text(this.statusText(), 28, px, 185, ACCENT);
-    text(this.two ? "Both sides play on this device" : "You play " + (this.human === 1 ? "White" : "Black"), 22, px, 215, MUTED);
+    text(this.sideText(), 22, px, 215, MUTED);
     let y = 245;
     if (this.army) y = drawLegend(px, y);
-    const rows = []; for (let i = 0; i < this.log.length; i += 2) rows.push(this.log.slice(i, i + 2));
-    const nShow = Math.max(1, Math.floor((640 - y) / 24)), start = Math.max(0, rows.length - nShow);
-    rows.slice(start).forEach((pair, k) => { text((start + k + 1) + ".", 24, px, y, MUTED); text(pair[0], 24, px + 50, y); if (pair[1]) text(pair[1], 24, px + 200, y); y += 24; });
+    this.drawLog(px, y);
     for (const [label, r] of this.buttons()) button(r, label);
+  }
+  subtitle() { return this.two ? "Two players - pass and play" : "Bot - Elo " + this.elo; }
+  sideText() { return this.two ? "Both sides play on this device" : "You play " + (this.human === 1 ? "White" : "Black"); }
+  clockRows(opp, me) {
+    if (this.two) return this.flip ? [["White", 1], ["Black", -1]] : [["Black", -1], ["White", 1]];
+    return [[this.oppLabel || "Bot", opp], [this.meLabel || "You", me]];
+  }
+  drawLog(px, y) { this.drawMoves(px, y, 640); }
+  drawMoves(px, y, bottom) {
+    const rows = []; for (let i = 0; i < this.log.length; i += 2) rows.push(this.log.slice(i, i + 2));
+    const nShow = Math.max(1, Math.floor((bottom - y) / 24)), start = Math.max(0, rows.length - nShow);
+    rows.slice(start).forEach((pair, k) => { text((start + k + 1) + ".", 24, px, y, MUTED); text(pair[0], 24, px + 50, y); if (pair[1]) text(pair[1], 24, px + 200, y); y += 24; });
   }
 }
 
@@ -1652,7 +1661,8 @@ class Game4 extends BoardScreen {
     this.title = "4 Player" + (this.layout === "military" ? (this.army ? " Full Military" : " Army") : (this.army ? " Military" : "")) + (teams ? " 2v2" : "");
   }
   get b() { return this.rules.b; }
-  get result() { return this.rules.result; }
+  get result() { return this._result || this.rules.result; }
+  set result(v) { this._result = v; }
   back() { setScreen(new Menu()); }
   sqToXy(i) { let r = Math.floor(i / this.N), c = i % this.N; for (let k = 0; k < this.rot; k++) [r, c] = [c, this.N - 1 - r]; return [this.ox + c * this.cell, this.oy + (this.N - 1 - r) * this.cell]; }
   center(i) { const [x, y] = this.sqToXy(i); return [x + this.cell / 2, y + this.cell / 2]; }
@@ -1665,7 +1675,7 @@ class Game4 extends BoardScreen {
   }
   pieceColor(p) {
     if (this.b.alive[p]) return PLAYER_COLORS[p];
-    const t0 = this.fade[p]; if (t0 === undefined) return DEAD;
+    const t0 = this.fade[p]; if (t0 === undefined || t0 === 0) return DEAD;
     const k = Math.min(8, Math.floor((performance.now() - t0) / 800 * 8)) / 8, a = PLAYER_COLORS[p];
     return a.map((v, j) => Math.round(v + (DEAD[j] - v) * k));
   }
@@ -1695,6 +1705,7 @@ class Game4 extends BoardScreen {
     if (fl !== 5) items.push([this.img(pc), this.center(f), this.center(t), t, fl >= 1000 ? this.center(fl - 1000) : null]);
     if (fl === 2 || fl === 3) { const s = b.step[p], [rf, rt] = fl === 2 ? [f + 3 * s, f + s] : [f - 4 * s, f - s]; items.push([this.img(b.sq[rf]), this.center(rf), this.center(rt), rt]); }
     const notesBefore = this.rules.notes.length;
+    if (this.quiet) { this.rules.play(m); for (const [seat] of this.rules.notes.slice(notesBefore)) this.fade[seat] = 0; this.last = [f, t]; this.cancel(); return; }
     const info = this.rules.play(m);
     if (fl === 5) { shots.push([this.center(f), this.center(t)]); ghosts.push([this.img(info.cap), this.center(t), 0.7]); }
     else if (info.cap) ghosts.push([this.img(info.cap), this.center(t)]);
@@ -1785,7 +1796,8 @@ class Game4 extends BoardScreen {
     this.drawLog(px, y);
     for (const [label, r] of this.buttons()) button(r, label);
   }
-  drawLog(px, y, bottom = 640) {
+  drawLog(px, y) { this.drawMoves(px, y, 640); }
+  drawMoves(px, y, bottom = 640) {
     const n = Math.max(1, Math.floor((bottom - y) / 21));
     for (const l of this.rules.log.slice(-n)) { text(l, 21, px, y, l.includes("checkmated") ? TEXT : MUTED); y += 21; }
   }
@@ -1939,7 +1951,7 @@ class Replay4 extends Game4 {
     const jumps = {"|<": 0, "<": this.idx - 1, ">": this.idx + 1, ">|": this.events.length};
     if (label in jumps) this.goto(jumps[label]); else if (label === "Menu") this.back(); else savePrompt(this);
   }
-  drawLog(px, y) { super.drawLog(px, y, 590); }
+  drawLog(px, y) { this.drawMoves(px, y, 590); }
   draw() { this.hint = "Replay - use the buttons or the arrow keys"; super.draw(); }
 }
 
@@ -2147,6 +2159,9 @@ class Menu {
     if (inR(R(W - 230, 16, 210, 40), p)) { toggleFullscreen(); return; }
     if (inR(R(W - 230, 64, 210, 40), p)) { setScreen(new SavedList()); return; }
     if (inR(R(710, 222, 190, 48), p)) { setScreen(new Analysis(menuState.variant, null, null)); return; }
+    if (inR(R(500, 222, 190, 48), p)) { setScreen(app.lobby); return; }
+    if (inR(R(80, 670, 220, 50), p)) { setScreen(app.inbox); return; }
+    if (inR(R(700, 670, 220, 50), p)) { openTournament(); return; }
     for (const [kind, val, , r] of this.layout()) if (inR(r, p)) {
       if (kind === "teams") { if (is4(menuState.variant)) menuState.teams = !menuState.teams; }
       else menuState[kind] = val;
@@ -2166,6 +2181,9 @@ class Menu {
     button(R(W - 230, 16, 210, 40), "Fullscreen (F11)", !!document.fullscreenElement);
     button(R(W - 230, 64, 210, 40), "Saved games");
     button(R(710, 222, 190, 48), "Analysis board");
+    button(R(500, 222, 190, 48), "Online play");
+    app.inbox.drawButton(R(80, 670, 220, 50));
+    button(R(700, 670, 220, 50), app.tclient || (app.td && app.td.phase !== "setup") ? "Tournament (live)" : "Tournament", !!(app.tclient || (app.td && app.td.phase !== "setup")));
     text("Variant", 28, 80, 84, MUTED); text("Bot strength (Elo, approximate)", 28, 80, 288, MUTED);
     text(is4(menuState.variant) ? "Your color" + (menuState.teams ? (menuState.side4 === "red" ? "  (ally: Yellow)" : "  (your ally sits opposite you)") : "") : "Your side", 28, 80, 440, MUTED);
     for (const [kind, val, label, r] of this.layout()) {
@@ -2176,10 +2194,1618 @@ class Menu {
     let y = 534;
     const descr = DESCR[menuState.variant] + (menuState.teams && is4(menuState.variant) ? " TEAMS 2v2: Red + Yellow vs Blue + Green. Allies never capture, shoot or blast each other." : "");
     for (const l of wrap(descr, 23, 860).slice(0, 4)) { text(l, 23, W / 2, y, TEXT, {center: true}); y += 25; }
-    text("Browser version " + window.PGC_VERSION + "  -  LAN play, tournaments and chat need the Python version", 19, W / 2, 632, MUTED, {center: true});
+    text("Browser version " + window.PGC_VERSION + "  -  Online play: other browsers by code, Python players by IP address", 19, W / 2, 632, MUTED, {center: true});
     button(R(W / 2 - 110, 665, 220, 60), "START GAME");
   }
 }
+
+// ===============================================================================================================
+// Online play.  The same messages as chess.py's LAN play, over two kinds of connection:
+//   * to a Python player: a WebSocket to their IP address (chess.py accepts browsers on port 5555)
+//   * to another browser: a direct WebRTC connection, set up through a free public relay (PeerJS) using the
+//     other browser's code (like k3m-9q2).  Only the connection details pass through the relay; moves don't.
+// A browser can't receive connections from Python players, so browsers always connect to them.
+// ===============================================================================================================
+const NET_PROTO = 5, NET_PORT = 5555, CHAT_MAX = 150, NAME_MAX = 16, PING_EVERY = 4000, PEER_TIMEOUT = 20000;
+const LAN_VARIANTS = new Set(["normal", "blitz", "military", "army", "fullarmy"]), LAN4_VARIANTS = new Set(["4p", "4pmil", "4parmy", "4pfull"]);
+const ME_COLOR = [130, 200, 110], OPP_COLOR = [120, 170, 235], C_MUTED = [160, 155, 148], C_TEXT = [235, 232, 226];
+const SIGNAL_URL = window.__pgcSignal || "wss://0.peerjs.com:443/peerjs";
+const ICE = window.__pgcIce || [{urls: "stun:stun.l.google.com:19302"}, {urls: "stun:stun1.l.google.com:19302"}];
+const CODE_RE = /^[a-z0-9]{3}-[a-z0-9]{3}$/;
+const PLAYER_NAMES = E.PLAYER_NAMES;
+const cleanChat = t => String(t == null ? "" : t).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, CHAT_MAX).trim();
+const cleanName = n => String(n == null ? "" : n).replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, NAME_MAX);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const randomId = (n = 10) => { let s = ""; while (s.length < n) s += Math.random().toString(36).slice(2); return s.slice(0, n); };
+const newCode = () => { const a = "abcdefghjkmnpqrstuvwxyz23456789"; let s = ""; for (let i = 0; i < 6; i++) s += a[Math.floor(Math.random() * a.length)]; return s.slice(0, 3) + "-" + s.slice(3); };
+const moveOk = (m, legal, promos, qf) => E.hasMove(legal, m) || (promos[m[2]] !== undefined && E.hasMove(legal, [m[0], m[1], qf]));
+const toMove = x => { if (!Array.isArray(x) || x.length !== 3) return null; const m = x.map(v => parseInt(v, 10)); return m.some(isNaN) ? null : m; };
+const VARIANT_LABEL = Object.fromEntries(VARIANTS);
+let touchInput = false;
+function mixin(cls, ...parts) {         // copy methods the class doesn't define itself (earlier parts win)
+  for (const part of parts) for (const k of Object.keys(part)) if (!Object.prototype.hasOwnProperty.call(cls.prototype, k)) cls.prototype[k] = part[k];
+}
+canvas.addEventListener("pointerdown", e => { touchInput = e.pointerType === "touch" || e.pointerType === "pen"; }, true);
+
+// ---- a connection: the same shape as chess.py's Peer (send / get / alive / close) ------------------------------
+class Conn {
+  constructor(addr) { this.addr = addr; this.q = []; this.alive = true; this.lastRx = performance.now(); this.timer = null; this.ended = false; }
+  _rx(textData) {
+    this.lastRx = performance.now();
+    let m; try { m = JSON.parse(textData); } catch (e) { return; }
+    if (m && typeof m === "object" && !Array.isArray(m) && m.type !== "ping") this.q.push(m);
+  }
+  _closed() { this.alive = false; if (this.timer) clearInterval(this.timer); this.timer = null; if (!this.ended) { this.ended = true; this.q.push({type: "_closed"}); } }
+  startKeepalive() {
+    this.timer = setInterval(() => {
+      if (!this.alive) return;
+      if (performance.now() - this.lastRx > PEER_TIMEOUT) { this.close(); return; }
+      this.send({type: "ping"});
+    }, PING_EVERY);
+  }
+  send(m) { if (!this.alive || !this._send) return; try { this._send(JSON.stringify(m)); } catch (e) { this._closed(); } }
+  get() { return this.q.length ? this.q.shift() : null; }
+  close() { const was = this.alive; this._closed(); if (was && this._close) try { this._close(); } catch (e) {} }
+}
+
+function wsDial(host, port) {
+  return new Promise((resolve, reject) => {
+    if (location.protocol === "https:") { reject("This page was opened from a website, which can't reach Python players - download chess.html and open the file"); return; }
+    let ws;
+    try { ws = new WebSocket("ws://" + host + ":" + port + "/"); } catch (e) { reject("Can't connect to that address"); return; }
+    const conn = new Conn(host); let done = false;
+    const finish = why => { if (done) return; done = true; clearTimeout(timer); try { ws.close(); } catch (e) {} reject(why); };
+    const timer = setTimeout(() => finish("No answer (wrong address, a different network, or a firewall)"), 8000);
+    ws.onopen = () => { if (done) return; done = true; clearTimeout(timer); conn._send = t => ws.send(t); conn._close = () => ws.close(); conn.startKeepalive(); resolve(conn); };
+    ws.onmessage = e => conn._rx(e.data);
+    ws.onerror = () => finish("Couldn't connect (Pygame Chess isn't running there, or a firewall or the browser blocked it)");
+    ws.onclose = () => { if (!done) finish("Couldn't connect (Pygame Chess isn't running there, or a firewall blocked it)"); else conn._closed(); };
+  });
+}
+
+// ---- browser codes: signalling through the PeerJS relay, then a WebRTC data channel ---------------------------
+const Online = {
+  state: "off", error: "", ws: null, entries: new Map(), incoming: [], waiters: [], retry: 0, hb: null, takenTries: 0,
+  code() {
+    if (!settings.online_code || !CODE_RE.test(settings.online_code)) { settings.online_code = newCode(); settings.online_token = randomId(16); saveSettings(); }
+    if (!settings.online_token) { settings.online_token = randomId(16); saveSettings(); }
+    return settings.online_code;
+  },
+  supported() { return !!(window.RTCPeerConnection && window.WebSocket); },
+  start() {
+    if (this.ws) return;
+    if (!this.supported()) { this.state = "error"; this.error = "This browser can't make direct connections (no WebRTC)"; return; }
+    if (!settings.online) { settings.online = true; saveSettings(); }
+    this.state = "connecting";
+    let ws;
+    try { ws = new WebSocket(SIGNAL_URL + "?key=peerjs&id=pgc-" + this.code() + "&token=" + settings.online_token + "&version=1.5.4"); }
+    catch (e) { this.state = "error"; this.error = "Couldn't reach the connection service"; return; }
+    this.ws = ws;
+    ws.onmessage = e => this.onSignal(e.data);
+    ws.onclose = () => {
+      if (this.ws === ws) this.ws = null;
+      clearInterval(this.hb);
+      if (this.state === "off") return;
+      this.state = "error"; this.error = this.error || "Can't reach the connection service - retrying...";
+      this.waiters.splice(0).forEach(f => f(false));
+      if (settings.online) setTimeout(() => { if (settings.online && !this.ws) this.start(); }, Math.min(30000, 3000 * ++this.retry));
+    };
+    this.hb = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({type: "HEARTBEAT"})); }, 5000);
+  },
+  stop() {
+    settings.online = false; saveSettings(); this.state = "off"; this.error = "";
+    if (this.ws) { const ws = this.ws; this.ws = null; try { ws.close(); } catch (e) {} }
+  },
+  ready() {
+    if (this.state === "on") return Promise.resolve(true);
+    this.start();
+    return new Promise(res => { this.waiters.push(res); setTimeout(() => res(this.state === "on"), 9000); });
+  },
+  signal(type, dst, payload) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify({type, dst: "pgc-" + dst, payload})); },
+  onSignal(raw) {
+    let m; try { m = JSON.parse(raw); } catch (e) { return; }
+    const p = m.payload || {}, src = String(m.src || "").replace(/^pgc-/, "");
+    if (m.type === "OPEN") { this.state = "on"; this.retry = 0; this.takenTries = 0; this.error = ""; this.waiters.splice(0).forEach(f => f(true)); }
+    else if (m.type === "ID-TAKEN") {
+      // usually our own previous connection that hasn't timed out yet; after a few tries take a new code
+      if (++this.takenTries > 3) { settings.online_code = newCode(); settings.online_token = randomId(16); saveSettings(); this.takenTries = 0; }
+      this.error = "Your code is in use (another tab?) - retrying..."; try { this.ws.close(); } catch (e) {}
+    }
+    else if (m.type === "ERROR") this.error = String((p && p.msg) || "Connection service error").slice(0, 80);
+    else if (m.type === "OFFER" && p.cid && p.sdp) this.onOffer(src, p);
+    else if (m.type === "ANSWER" && p.cid) { const en = this.entries.get(p.cid); if (en) { en.answered = true; en.pc.setRemoteDescription({type: "answer", sdp: p.sdp}).then(() => this.flush(en)).catch(() => {}); } }
+    else if (m.type === "CANDIDATE" && p.cid) { const en = this.entries.get(p.cid); if (en && p.c) { if (en.remoteSet) en.pc.addIceCandidate(p.c).catch(() => {}); else en.pending.push(p.c); } }
+    else if (m.type === "EXPIRE") { for (const en of this.entries.values()) if (en.remote === src && en.expired) en.expired(); }
+  },
+  makePc(cid, remote) {
+    const pc = new RTCPeerConnection({iceServers: ICE});
+    const en = {pc, cid, remote, pending: [], remoteSet: false, conn: new Conn(remote), fail: null, expired: null};
+    this.entries.set(cid, en);
+    pc.onicecandidate = e => { if (e.candidate) this.signal("CANDIDATE", remote, {cid, c: e.candidate.toJSON()}); };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") { this.entries.delete(cid); en.conn._closed(); if (en.fail) en.fail(); }
+    };
+    return en;
+  },
+  wire(en, dc) {
+    const c = en.conn;
+    c._send = t => dc.send(t);
+    c._close = () => { try { dc.close(); } catch (e) {} try { en.pc.close(); } catch (e) {} this.entries.delete(en.cid); };
+    dc.onmessage = e => c._rx(e.data);
+    dc.onclose = () => { c._closed(); this.entries.delete(en.cid); try { en.pc.close(); } catch (e) {} };
+  },
+  flush(en) { en.remoteSet = true; for (const c of en.pending.splice(0)) en.pc.addIceCandidate(c).catch(() => {}); },
+  dial(code) {
+    return new Promise(async (resolve, reject) => {
+      if (code === this.code()) { reject("That's your own code"); return; }
+      if (!this.supported()) { reject("This browser can't make direct connections (no WebRTC)"); return; }
+      if (!await this.ready()) { reject(this.error || "Can't reach the connection service"); return; }
+      const cid = randomId(), en = this.makePc(cid, code), dc = en.pc.createDataChannel("pgc", {ordered: true});
+      this.wire(en, dc);
+      let done = false;
+      const fail = why => { if (done) return; done = true; clearTimeout(timer); en.conn.close(); reject(why); };
+      en.fail = () => fail("Couldn't connect directly (one of the networks blocks it - try a different network)");
+      en.expired = () => fail("Nobody is online with code " + code);
+      const timer = setTimeout(() => fail(en.answered ? "Couldn't connect directly (one of the networks blocks it - try a different network)" : "Nobody is online with code " + code), 15000);
+      dc.onopen = () => { if (done) return; done = true; clearTimeout(timer); en.fail = en.expired = null; en.conn.startKeepalive(); resolve(en.conn); };
+      try { const offer = await en.pc.createOffer(); await en.pc.setLocalDescription(offer); this.signal("OFFER", code, {cid, sdp: offer.sdp, type: "data"}); }
+      catch (e) { fail("Couldn't start a connection"); }
+    });
+  },
+  onOffer(remote, p) {
+    if (this.entries.has(p.cid) || this.entries.size > 40) return;
+    const en = this.makePc(p.cid, remote);
+    let opened = false;
+    const open = dc => { if (opened) return; opened = true; en.conn.startKeepalive(); this.incoming.push(en.conn); };
+    en.pc.ondatachannel = e => { const dc = e.channel; this.wire(en, dc); if (dc.readyState === "open") open(dc); else dc.onopen = () => open(dc); };
+    setTimeout(() => { if (!opened) en.conn.close(); }, 20000);
+    en.pc.setRemoteDescription({type: "offer", sdp: p.sdp}).then(() => { this.flush(en); return en.pc.createAnswer(); })
+      .then(a => en.pc.setLocalDescription(a).then(() => this.signal("ANSWER", remote, {cid: p.cid, sdp: a.sdp, type: "data"}))).catch(() => en.conn.close());
+  },
+};
+
+function parseAddr(s) {
+  s = String(s).trim();
+  if (CODE_RE.test(s.toLowerCase())) return {code: s.toLowerCase()};
+  const m = /^([A-Za-z0-9.\-]+)(?::(\d{1,5}))?$/.exec(s);
+  return m ? {host: m[1], port: m[2] ? +m[2] : NET_PORT} : null;
+}
+function dial(textAddr) {
+  const a = parseAddr(textAddr);
+  if (!a) return Promise.reject("Bad address - use an IP like 192.168.1.20 (Python players) or a code like k3m-9q2 (browsers)");
+  return a.code ? Online.dial(a.code) : wsDial(a.host, a.port);
+}
+
+// ---- in-process stand-ins (the tournament organizer's own games) and channels over one connection --------------
+const jcopy = m => JSON.parse(JSON.stringify(m));
+class PipeEnd {
+  constructor() { this.q = []; this.other = null; this.closed = false; this.addr = "this device"; }
+  get alive() { return !this.closed; }
+  send(m) { if (!this.closed && this.other && !this.other.closed) this.other.q.push(jcopy(m)); }
+  get() { return this.q.length ? this.q.shift() : null; }
+  close() { if (!this.closed) { this.closed = true; if (this.other && !this.other.closed) { this.other.closed = true; this.other.q.push({type: "_closed"}); } } }
+}
+function pipePair() { const a = new PipeEnd(), b = new PipeEnd(); a.other = b; b.other = a; return [a, b]; }
+class VirtualPeer {
+  constructor(conn, cid) { this.conn = conn; this.cid = cid; this.addr = conn.addr; this.q = []; this.closed = false; }
+  get alive() { return !this.closed && this.conn.alive; }
+  send(m) { if (this.alive) this.conn.send({type: "g", c: this.cid, d: m}); }
+  get() { return this.q.length ? this.q.shift() : null; }
+  feed(m) { if (m.type === "_closed") { if (this.closed) return; this.closed = true; } this.q.push(m); }
+  close() { if (!this.closed) { this.closed = true; if (this.conn.alive) this.conn.send({type: "g_close", c: this.cid}); } }
+}
+function routeChannelMsg(routes, msg) {
+  if (msg.type === "g") { const vp = routes.get(msg.c); if (vp && msg.d && typeof msg.d === "object") vp.feed(msg.d); return true; }
+  if (msg.type === "g_close") { const vp = routes.get(msg.c); if (vp) vp.feed({type: "_closed"}); return true; }
+  return false;
+}
+
+// ---- chat (a Moves / Chat tab pair in the side panel) ---------------------------------------------------------
+const ChatMixin = {
+  chatReadonly: false,
+  chatInit() { this.chat = []; this.chatText = ""; this.chatFocus = false; this.tab = "moves"; this.unread = 0; this.teamChat = false; this.tabY = 245; },
+  inheritChat(old) { this.chat = old.chat; this.tab = old.tab; this.teamChat = old.teamChat; this.chatAdd(null, "- rematch started -", C_MUTED); },
+  canTeamChat() { return false; },
+  chatAdd(who, msg, color, team = false) {
+    this.chat.push([who, msg, color, team]);
+    if (this.chat.length > 200) this.chat.splice(0, this.chat.length - 200);
+    if (this.tab !== "chat") this.unread++;
+    if (this.specs && this.specs.length && !team) this.specSend({type: "spec_chat", who: who === "You" ? myName() : who, text: msg, color: color.slice()});
+  },
+  chatRects() {
+    const tm = R(760, this.tabY, 205, 28), tc = R(975, this.tabY, 205, 28);
+    return this.canTeamChat() ? [tm, tc, R(760, 604, 62, 36), R(826, 604, 354, 36)] : [tm, tc, null, R(760, 604, 420, 36)];
+  },
+  sendTyped() { const m = cleanChat(this.chatText); if (m) this.sendChat(m, this.teamChat && this.canTeamChat()); this.chatText = ""; },
+  askMessage() {
+    if (this.chatReadonly) { this.tab = "chat"; this.unread = 0; return; }
+    prompt.show(this.teamChat && this.canTeamChat() ? "Message to your team" : "Message", "", m => { m = cleanChat(m); if (m) this.sendChat(m, this.teamChat && this.canTeamChat()); });
+  },
+  chatKey(e) {
+    if (!this.chatFocus) {
+      if (e.key === "Enter") { this.tab = "chat"; this.unread = 0; this.chatFocus = !this.chatReadonly; return true; }
+      return false;
+    }
+    if (e.key === "Enter") this.sendTyped();
+    else if (e.key === "Escape") this.chatFocus = false;
+    else if (e.key === "Tab") { if (this.canTeamChat()) this.teamChat = !this.teamChat; }
+    else if (e.key === "Backspace") this.chatText = this.chatText.slice(0, -1);
+    else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && this.chatText.length < CHAT_MAX) this.chatText += e.key;
+    else return e.key !== "F11";
+    return true;
+  },
+  chatClick(p) {
+    const [tm, tc, chan, box] = this.chatRects();
+    if (inR(tm, p)) { this.tab = "moves"; this.chatFocus = false; return true; }
+    if (inR(tc, p)) { this.tab = "chat"; this.unread = 0; return true; }
+    if (this.tab === "chat" && chan && inR(chan, p)) { this.teamChat = !this.teamChat; this.chatFocus = !touchInput; return true; }
+    if (this.tab === "chat" && inR(box, p)) { if (touchInput) this.askMessage(); else this.chatFocus = !this.chatReadonly; return true; }
+    this.chatFocus = false;
+    return false;
+  },
+  drawChatLines(px, y, bottom, width) {
+    const size = 20, lh = 19, lines = [];
+    for (const [who, msg, color, team] of this.chat) {
+      if (who === null || who === undefined) { for (const l of wrap(msg, size, width)) lines.push([null, l, color]); continue; }
+      const prefix = (team ? "[Team] " : "") + who + ": ", wrapped = wrap(prefix + msg, size, width);
+      lines.push([prefix, wrapped[0], color]);
+      for (const l of wrapped.slice(1)) lines.push([null, l, C_TEXT]);
+    }
+    const n = Math.max(1, Math.floor((bottom - y) / lh));
+    if (!lines.length) { text("No messages yet.", size, px, y, MUTED); text(this.chatReadonly ? "Spectators can read the chat." : touchInput ? "Tap the box below to chat." : "Press Enter to chat.", size, px, y + lh, MUTED); }
+    for (const [prefix, l, color] of lines.slice(-n)) {
+      if (prefix && l.startsWith(prefix)) { const w = text(prefix, size, px, y, rgb(color)); text(l.slice(prefix.length), size, px + w, y, TEXT); }
+      else text(l, size, px, y, rgb(color));
+      y += lh;
+    }
+  },
+  drawChatBox(box, chan) {
+    if (chan) button(chan, this.teamChat ? "Team" : "All", this.teamChat);
+    rrect(box, "rgb(24,22,20)", 6); rrect(box, this.chatFocus ? ACCENT : "rgb(78,74,70)", 6, 2);
+    if (this.chatText || this.chatFocus) {
+      let shown = this.chatText; while (shown && textWidth(shown + "|", 20) > box.w - 14) shown = shown.slice(1);
+      text(shown + (this.chatFocus && Math.floor(performance.now() / 500) % 2 ? "|" : ""), 20, box.x + 7, box.y + 10);
+    } else text(this.chatReadonly ? "Spectating - read only" : (touchInput ? "Tap to chat" : "Enter to chat") + (chan && box.w > 200 ? " (Tab: team)" : ""), 20, box.x + 7, box.y + 10, "rgb(110,106,100)");
+  },
+  drawLog(px, y) {
+    this.tabY = y;
+    const [tm, tc, chan, box] = this.chatRects();
+    button(tm, "Moves", this.tab === "moves"); button(tc, this.unread ? "Chat (" + this.unread + ")" : "Chat", this.tab === "chat");
+    y += 36;
+    if (this.tab === "moves") { this.drawMoves(px, y, 640); return; }
+    this.drawChatLines(px, y, 598, 420);
+    this.drawChatBox(box, chan);
+  },
+};
+
+// ---- letting friends watch a game through you ----------------------------------------------------------------
+const SpecHostMixin = {
+  MAX_SPECS: 8,
+  specInit() { this.specs = []; this.specResultSent = false; },
+  neutralResult() { return this.result; },
+  addSpectator(peer, name, quiet = false) {
+    peer.send({type: "spec_start", info: this.specInfo(), events: this.specLog(), result: this.result ? this.neutralResult() : null});
+    this.specs.push([peer, name]);
+    if (!quiet) this.chatAdd(null, name + " is watching", C_MUTED);
+  },
+  adoptSpectators(old) { for (const [peer, name] of old.specs || []) if (peer.alive) this.addSpectator(peer, name, true); old.specs = []; },
+  specSend(m) { for (const [peer] of this.specs) peer.send(m); },
+  specEv(ev) { if (!this.replaying) this.specSend({type: "spec", ev}); },
+  specPump() {
+    for (const item of this.specs.slice()) {
+      const [peer, name] = item;
+      for (let m = peer.get(); m; m = peer.get()) if (m.type === "_closed") { this.specs.splice(this.specs.indexOf(item), 1); this.chatAdd(null, name + " stopped watching", C_MUTED); break; }
+      if (this.specs.includes(item) && !peer.alive) this.specs.splice(this.specs.indexOf(item), 1);
+    }
+    if (this.result && !this.specResultSent) { this.specResultSent = true; this.specEv(["end", this.neutralResult()]); }
+  },
+  specClose() { for (const [peer] of this.specs) { peer.send({type: "spec_end", text: "The player you were watching through left the game"}); peer.close(); } this.specs = []; },
+  watchingNote() { return this.specs && this.specs.length ? "  - " + this.specs.length + " watching" : ""; },
+};
+
+// ---- a 2-player online game -----------------------------------------------------------------------------------
+class NetGame2 extends Game2 {
+  constructor(variant, side, peer, oppName, backTo = "online") {
+    super(variant, E.ELOS[0], side);
+    this.two = false; this.human = side; this.flip = side === -1; this.net = true;
+    this.peer = peer; this.oppName = String(oppName); this.backTo = backTo;
+    this.chatInit(); this.specInit(); this.specEvents = [];
+    this.oppLabel = "Opp"; this.title += " (online)"; this.hint = "Rematch to play again with colors swapped, or go back";
+    this.rematchMe = this.rematchThem = false; this.nextGame = null; this.flagSince = null;
+  }
+  back() { leaveGame(this); }
+  subtitle() { return ("vs " + this.oppName.slice(0, 12) + " (" + this.peer.addr + ")").slice(0, 34) + this.watchingNote(); }
+  color(s) { return s === 1 ? "White" : "Black"; }
+  names() { return this.human === 1 ? [myName(), this.oppName] : [this.oppName, myName()]; }
+  clockObj() { return {"1": Math.round(this.clock[1] * 100) / 100, "-1": Math.round(this.clock[-1] * 100) / 100}; }
+  specInfo() { const [w, b] = this.names(); return {kind: 2, variant: this.variant, white: w, black: b, clock: this.clockObj()}; }
+  specLog() { return this.specEvents; }
+  neutralResult() {
+    const r = this.result, me = this.human;
+    if (r === "You resigned") return this.color(me) + " resigned - " + this.color(-me) + " wins!";
+    if (r === "Opponent resigned - you win!") return this.color(-me) + " resigned - " + this.color(me) + " wins!";
+    if (r === "Opponent disconnected") return this.color(-me) + " disconnected";
+    return r;
+  }
+  statusText() {
+    if (this.result) return this.rematchMe && !this.rematchThem ? "Rematch offered..." : this.rematchThem && !this.rematchMe ? "Opponent wants a rematch" : "Game over";
+    if (this.board.turn !== this.human) return "Opponent's move";
+    return this.board.in_check() ? "Check! Your move" : "Your move";
+  }
+  play(m) {
+    const local = this.board.turn === this.human;
+    super.play(m);
+    const ev = ["m", m.slice(), this.clockObj()];
+    this.specEvents.push(ev); this.specEv(ev);
+    if (local) this.peer.send({type: "move", m: m.slice(), clock: Math.round(this.clock[this.human] * 100) / 100});
+  }
+  resign() { if (!this.result) { this.result = "You resigned"; this.peer.send({type: "resign"}); } }
+  sendChat(msg) {
+    if (!this.peer.alive) { this.chatAdd(null, "(not sent - opponent disconnected)", C_MUTED); return; }
+    this.peer.send({type: "chat", text: msg}); this.chatAdd("You", msg, ME_COLOR);
+  }
+  close() { this.resign(); this.specPump(); this.specClose(); this.peer.close(); }
+  handle(msg) {
+    const t = msg.type;
+    if (t === "move") {
+      const mv = toMove(msg.m);
+      if (!mv || this.result || this.board.turn === this.human) return;
+      if (!moveOk(mv, this.legal, E.PROMO_KIND, 4)) { this.result = "Out of sync - illegal move received"; return; }
+      this.play(mv);
+      if (typeof msg.clock === "number") this.clock[-this.human] = msg.clock;
+      this.flagSince = null;
+    } else if (t === "resign") { if (!this.result) this.result = "Opponent resigned - you win!"; }
+    else if (t === "timeout") { if (!this.result) { this.clock[-this.human] = 0; this.result = this.color(-this.human) + " ran out of time - " + this.color(this.human) + " wins!"; } }
+    else if (t === "over") { if (!this.result) this.result = String(msg.text || "Match over").slice(0, 60); }
+    else if (t === "rematch") this.rematchThem = true;
+    else if (t === "chat") { const c = cleanChat(msg.text); if (c) this.chatAdd(this.oppName.slice(0, 12), c, OPP_COLOR); }
+    else if (t === "_closed") { if (!this.result) this.result = "Opponent disconnected"; this.rematchThem = false; this.chatAdd(null, this.oppName.slice(0, 12) + " disconnected", C_MUTED); }
+  }
+  update() {
+    const t = performance.now(), dt = (t - this.tick) / 1000; this.tick = t;
+    this.specPump();
+    for (;;) {
+      if (this.rematchMe && this.rematchThem && this.peer.alive) {
+        if (!this.nextGame) { this.nextGame = new NetGame2(this.variant, -this.human, this.peer, this.oppName, this.backTo); this.nextGame.inheritChat(this); }
+        break;
+      }
+      const msg = this.peer.get();
+      if (!msg) break;
+      this.handle(msg);
+    }
+    if (this.result || !this.blitz || this.animating()) return;
+    const turn = this.board.turn;
+    this.clock[turn] -= dt;
+    if (turn === this.human && this.clock[turn] <= 0) {
+      this.clock[turn] = 0; this.peer.send({type: "timeout"});
+      this.result = this.color(turn) + " ran out of time - " + this.color(-turn) + " wins!";
+    } else if (turn !== this.human && this.clock[turn] <= 0) {
+      this.clock[turn] = 0; this.flagSince = this.flagSince || t;
+      if (t - this.flagSince > 5000) this.result = this.color(turn) + " ran out of time - " + this.color(-turn) + " wins!";
+    }
+  }
+  buttons() {
+    if (this.tournament) return [["Menu", R(760, 650, 205, 40)], ["Flip board", R(760, 700, 205, 40)], ["Resign", R(975, 700, 205, 40)]];
+    return [["Menu", R(760, 650, 205, 40)], ["Rematch", R(975, 650, 205, 40)], ["Flip board", R(760, 700, 205, 40)], ["Resign", R(975, 700, 205, 40)]];
+  }
+  press(label) {
+    if (label === "Rematch") { if (this.result && !this.rematchMe && this.peer.alive) { this.rematchMe = true; this.peer.send({type: "rematch"}); } }
+    else if (label === "Menu") this.back();
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Resign") this.resign();
+  }
+  click(p) { if (this.chatClick(p)) return; super.click(p); }
+  key(e) { if (this.chatKey(e)) return true; return super.key(e); }
+}
+mixin(NetGame2, SpecHostMixin, ChatMixin);
+
+// ---- a 4-player online game: the player who sent the challenges is the hub ------------------------------------
+class NetGame4 extends Game4 {
+  constructor(variant, teams, elo, seat, names, peers = null, host = null) {
+    super(variant, elo, teams, seat);
+    this.names = names.map(n => n == null ? null : String(n));
+    this.peers = peers; this.host = host; this.isHub = peers !== null; this.net = true;
+    this.backTo = this.isHub ? "online" : "challenges";
+    this.inq = []; this.seatQ = [[], [], [], []]; this.pendingResign = new Set(); this.resigning = false; this.nextGame = null;
+    this.title += " (online)"; this.hint = "The host can start a rematch, or go back";
+    this.chatInit(); this.specInit(); this.replaying = false; this.resyncWait = false;
+  }
+  get events() { return this.rules.events; }
+  back() { leaveGame(this); }
+  canTeamChat() { return this.teams; }
+  sendChat(msg, team) {
+    if (this.isHub) this.relayChat(this.human, msg, team);
+    else if (!this.host.alive) this.chatAdd(null, "(not sent - the host left)", C_MUTED);
+    else { this.host.send({type: "chat", text: msg, team}); this.chatAdd("You", msg, PLAYER_COLORS[this.human], team); }
+  }
+  relayChat(p, msg, team) {
+    msg = cleanChat(msg); team = !!team && this.teams;
+    if (!msg) return;
+    for (const [seat, pr] of Object.entries(this.peers)) if (+seat !== p && (!team || +seat % 2 === p % 2)) pr.send({type: "chat", p, text: msg, team});
+    if (!team || ((this.human % 2) + 2) % 2 === p % 2) this.chatAdd(this.playerName(p), msg, PLAYER_COLORS[p], team);
+  }
+  subtitle() { const humans = this.names.filter(n => n !== null).length; return "Online - " + humans + " human" + (humans !== 1 ? "s" : "") + (humans < 4 ? ", bots ~" + this.elo : "") + this.watchingNote(); }
+  specInfo() { return {kind: 4, variant: this.variant, teams: this.teams, names: this.names, elo: this.elo}; }
+  specLog() { return this.events; }
+  neutralResult() { return this.rules.result_neutral || this.result; }
+  playerName(p) { return p === this.human ? "You" : this.names[p] ? this.names[p].slice(0, 10) : PLAYER_NAMES[p] + " bot"; }
+  inputLocked() { return this.resigning || (this.inq.length > 0 && !this.isHub); }
+  broadcast(msg, skip) { for (const [s, pr] of Object.entries(this.peers)) if (+s !== skip) pr.send(msg); }
+  play(m) {
+    const mover = this.b.turn;
+    super.play(m);
+    if (this.replaying) return;
+    this.specEv(["m", mover, m.slice()]);
+    if (this.isHub) this.broadcast({type: "move", p: mover, m: m.slice()}, mover);
+    else if (mover === this.human) this.host.send({type: "move", m: m.slice()});
+  }
+  resignSeat(p) { if (!this.result && this.b.alive[p]) { this.rules.resignSeat(p); this.specEv(["r", p]); } }
+  legalOk(mv) { return moveOk(mv, this.rules.legal, E.PROMO4, 1); }
+  sendResync(s) { if (this.peers[s]) this.peers[s].send({type: "resync", events: this.events, names: this.names, elo: this.elo}); }
+  rebuild(msg) {
+    const names = msg.names, events = msg.events;
+    if (!Array.isArray(names) || names.length !== 4 || !Array.isArray(events)) return null;
+    const g = new NetGame4(this.variant, this.teams, parseInt(msg.elo, 10) || this.elo, this.human, names, null, this.host);
+    g.replaying = g.quiet = true;
+    for (const ev of events) {
+      if (!Array.isArray(ev)) break;
+      if (ev[0] === "m") { const mv = toMove(ev[2]); if (!mv || ev[1] !== g.b.turn || !g.legalOk(mv)) break; g.play(mv); }
+      else if (ev[0] === "r") g.resignSeat(parseInt(ev[1], 10));
+    }
+    g.replaying = g.quiet = false; g.anim = null; g.pauseUntil = 0; g.banner = null;
+    g.resigning = this.resigning; g.fast = this.fast; g.backTo = this.backTo; g.tournament = this.tournament; g.hint = this.hint;
+    g.chat = this.chat; g.tab = this.tab; g.teamChat = this.teamChat; g.unread = this.unread;
+    g.chatAdd(null, "Re-synced with the host", C_MUTED);
+    return g;
+  }
+  resign() {
+    if (this.result || !this.b.alive[this.human] || this.resigning) return;
+    this.resigning = true;
+    this.rules.log.push(this.b.turn !== this.human ? "You will resign on your turn" : "Resigning...");
+    if (this.isHub) this.pendingResign.add(this.human); else this.host.send({type: "resign"});
+  }
+  close() { this.specClose(); if (this.isHub) { for (const pr of Object.values(this.peers)) pr.close(); } else { this.resign(); this.host.close(); } }
+  update() { this.animating(); this.specPump(); if (this.isHub) this.updateHub(); else this.updateClient(); }
+  updateHub() {
+    for (const [sk, pr] of Object.entries(this.peers)) {
+      const s = +sk;
+      for (let msg = pr.get(); msg; msg = pr.get()) {
+        const t = msg.type;
+        if (t === "move" || t === "resign") this.seatQ[s].push(msg);
+        else if (t === "chat") this.relayChat(s, msg.text, msg.team);
+        else if (t === "resync_req") this.sendResync(s);
+        else if (t === "_closed") {
+          delete this.peers[s];
+          if (this.names[s] !== null) { this.rules.log.push(this.names[s].slice(0, 12) + " left - a bot takes over"); this.chatAdd(null, this.names[s].slice(0, 12) + " left the game", C_MUTED); }
+          this.names[s] = null;
+          this.broadcast({type: "left", p: s});
+          break;
+        }
+      }
+    }
+    if (this.result || this.anim || performance.now() < this.pauseUntil) return;
+    const b = this.b, p = b.turn, q = this.seatQ[p];
+    while (q.length) {
+      const msg = q.shift();
+      if (msg.type === "resign") { this.pendingResign.add(p); break; }
+      const mv = toMove(msg.m);
+      if (!mv) continue;
+      if (this.legalOk(mv)) { this.play(mv); return; }
+      q.length = 0; this.sendResync(p); break;
+    }
+    if (this.pendingResign.has(p)) { this.pendingResign.delete(p); this.resignSeat(p); this.broadcast({type: "resign", p}); return; }
+    if (p === this.human || this.peers[p]) return;
+    this.play(E.bot4Move(b, p, this.elo, this.rules.legal));
+  }
+  updateClient() {
+    for (let msg = this.host.get(); msg; msg = this.host.get()) {
+      const t = msg.type;
+      if (t === "_closed") { if (!this.result) this.result = "The host left - game over"; if (!this.hostGone) { this.hostGone = true; this.chatAdd(null, "The host left", C_MUTED); } }
+      else if (t === "chat") { const p = msg.p, c = cleanChat(msg.text); if ([0, 1, 2, 3].includes(p) && c) this.chatAdd(this.playerName(p), c, PLAYER_COLORS[p], !!msg.team && this.teams); }
+      else if (t === "left") { const p = msg.p; if ([0, 1, 2, 3].includes(p) && this.names[p] !== null) { this.rules.log.push(this.names[p].slice(0, 12) + " left - a bot takes over"); this.chatAdd(null, this.names[p].slice(0, 12) + " left the game", C_MUTED); this.names[p] = null; } }
+      else if (t === "resync") { const g = this.rebuild(msg); if (g) { this.nextGame = g; return; } }
+      else this.inq.push(msg);
+    }
+    if (this.nextGame || this.anim || performance.now() < this.pauseUntil || !this.inq.length) return;
+    const msg = this.inq.shift(), t = msg.type;
+    if (t === "move") {
+      const mv = toMove(msg.m), p = msg.p;
+      if (!mv || this.result || this.resyncWait) return;
+      if (p === this.b.turn && this.legalOk(mv)) this.play(mv);
+      else { this.resyncWait = true; this.host.send({type: "resync_req"}); this.rules.log.push("Re-syncing with the host..."); }
+    } else if (t === "resign" && !this.resyncWait) { if ([0, 1, 2, 3].includes(msg.p)) this.resignSeat(msg.p); }
+    else if (t === "start") {
+      if (Array.isArray(msg.names) && msg.names.length === 4) {
+        this.nextGame = new NetGame4(this.variant, this.teams, parseInt(msg.elo, 10) || this.elo, this.human, msg.names, null, this.host);
+        this.nextGame.backTo = this.backTo; this.nextGame.inheritChat(this);
+      }
+    }
+  }
+  record() {
+    return {version: 2, kind: 4, date: dateStr(), variant: this.variant, teams: this.teams, elo: this.elo,
+            names: [0, 1, 2, 3].map(p => p === this.human ? myName() : this.names[p] || PLAYER_NAMES[p] + " bot"),
+            events: this.events.slice(), result: this.neutralResult() || ""};
+  }
+  buttons() {
+    const btns = [["Menu", R(760, 650, 205, 40)], ["Resign", R(760, 700, 205, 40)], [this.fast ? "Speed: 4x" : "Speed: 1x", R(975, 700, 205, 40)]];
+    if (this.isHub && !this.tournament) btns.splice(1, 0, ["Rematch", R(975, 650, 205, 40)]);
+    return btns;
+  }
+  press(label) {
+    if (label === "Rematch") {
+      if (this.result && this.isHub) {
+        const names = [0, 1, 2, 3].map(s => (s === this.human || this.peers[s]) ? this.names[s] : null);
+        this.broadcast({type: "start", names, elo: this.elo});
+        this.nextGame = new NetGame4(this.variant, this.teams, this.elo, this.human, names, Object.assign({}, this.peers));
+        this.nextGame.inheritChat(this);
+      }
+    } else if (label === "Menu") this.back();
+    else if (label === "Resign") this.resign();
+    else if (label.startsWith("Speed")) this.fast = !this.fast;
+  }
+  click(p) { if (this.chatClick(p)) return; if (this.inputLocked() && !this.result) { this.buttonsClick(p); return; } super.click(p); }
+  key(e) { return this.chatKey(e) || super.key(e); }
+}
+mixin(NetGame4, SpecHostMixin, ChatMixin);
+
+// ---- watching ------------------------------------------------------------------------------------------------
+const SpecViewMixin = {
+  chatReadonly: true,
+  specViewInit(peer) { this.peer = peer; this.squeue = []; this.nextGame = null; this.chatInit(); this.net = true; this.spectator = true; this.backTo = "online"; this.hint = "You're spectating - go back to leave"; },
+  replayEvents(events, result) {
+    this.replaying = this.quiet = true;
+    for (const ev of events) if (!this.applyEv(ev)) break;
+    this.replaying = this.quiet = false; this.anim = null; this.choice = null;
+    if (this.pauseUntil !== undefined) { this.pauseUntil = 0; this.banner = null; }
+    if (result && !this.result) this.result = String(result).slice(0, 60);
+  },
+  back() { leaveGame(this); },
+  sendChat() { this.chatAdd(null, "Spectators can't send messages", C_MUTED); },
+  close() { this.peer.close(); },
+  specRead() {
+    for (let msg = this.peer.get(); msg; msg = this.peer.get()) {
+      const t = msg.type;
+      if (t === "spec") this.squeue.push(msg.ev);
+      else if (t === "spec_chat") {
+        const col = Array.isArray(msg.color) && msg.color.length === 3 ? msg.color : C_TEXT, c = cleanChat(msg.text);
+        if (c) this.chatAdd(msg.who ? String(msg.who).slice(0, 12) : null, c, col);
+      } else if (t === "spec_start") {
+        const g = makeSpectator(msg, this.peer);
+        if (g) { g.chat = this.chat; g.tab = this.tab; g.unread = this.unread; g.backTo = this.backTo; this.nextGame = g; return; }
+      } else if (t === "spec_end") this.chatAdd(null, String(msg.text || "The game ended").slice(0, 80), C_MUTED);
+      else if (t === "_closed") this.connLost = true;
+    }
+  },
+  specUpdate() {
+    this.specRead();
+    if (this.connLost && !this.squeue.length && !this.result && !this.anim) this.result = "Lost the connection to the game";
+    if (this.nextGame || this.animating() || performance.now() < (this.pauseUntil || 0) || !this.squeue.length) return;
+    if (!this.applyEv(this.squeue.shift()) && !this.result) this.result = "Lost sync with the game";
+  },
+};
+class SpecGame2 extends Game2 {
+  constructor(info, peer) {
+    super(info.variant, E.ELOS[0], 1);
+    this.two = false; this.human = 0; this.specViewInit(peer);
+    this.white = String(info.white || "?").slice(0, 12); this.black = String(info.black || "?").slice(0, 12);
+    this.title += " (watching)";
+    const clock = info.clock || {};
+    for (const [k, side] of [["1", 1], ["-1", -1]]) if (typeof clock[k] === "number") this.clock[side] = clock[k];
+  }
+  subtitle() { return this.white + " vs " + this.black; }
+  sideText() { return "Spectating: " + this.white + " is White"; }
+  names() { return [this.white, this.black]; }
+  clockRows() { return this.flip ? [["White", 1], ["Black", -1]] : [["Black", -1], ["White", 1]]; }
+  statusText() { if (this.result) return "Game over"; const side = this.board.turn === 1 ? "White" : "Black"; return side + (this.board.in_check() ? " in check" : " to move"); }
+  applyEv(ev) {
+    try {
+      if (ev[0] === "m") {
+        const mv = toMove(ev[1]);
+        if (this.result || !mv || !moveOk(mv, this.legal, E.PROMO_KIND, 4)) return !!this.result;
+        this.play(mv);
+        const clock = ev[2] || {};
+        for (const [k, side] of [["1", 1], ["-1", -1]]) if (typeof clock[k] === "number") this.clock[side] = clock[k];
+      } else if (ev[0] === "end") { if (!this.result) this.result = String(ev[1]).slice(0, 60); }
+      return true;
+    } catch (e) { return false; }
+  }
+  update() {
+    const t = performance.now(), dt = (t - this.tick) / 1000; this.tick = t;
+    this.specUpdate();
+    if (this.blitz && !this.result && !this.animating()) { const s = this.board.turn; this.clock[s] = Math.max(0, this.clock[s] - dt); }
+  }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], ["Flip board", R(975, 650, 205, 40)]]; }
+  press(label) { if (label === "Menu") this.back(); else if (label === "Flip board") this.flip = !this.flip; }
+  click(p) { if (this.chatClick(p)) return; if (this.reviewClick(p)) return; this.buttonsClick(p); }
+  key(e) { return this.chatKey(e) || super.key(e); }
+}
+mixin(SpecGame2, SpecViewMixin, ChatMixin);
+class SpecGame4 extends Game4 {
+  constructor(info, peer) {
+    super(info.variant, parseInt(info.elo, 10) || 900, !!info.teams, 0);
+    this.specViewInit(peer); this.human = -1; this.rot = 0;
+    this.names = Array.isArray(info.names) && info.names.length === 4 ? info.names.map(n => n ? String(n).slice(0, 10) : null) : [null, null, null, null];
+    this.title += " (watching)";
+  }
+  get result() { return this._result || this.rules.result_neutral || this.rules.result; }
+  set result(v) { this._result = v; }
+  subtitle() { return "Spectating - " + (this.teams ? "Teams 2v2" : "Free-for-all"); }
+  playerName(p) { return this.names[p] || PLAYER_NAMES[p] + " bot"; }
+  seatLabel(p) { return this.playerName(p) + (this.b.alive[p] ? "" : " (out)"); }
+  record() { return {version: 2, kind: 4, date: dateStr(), variant: this.variant, teams: this.teams, elo: this.elo, names: [0, 1, 2, 3].map(p => this.playerName(p)), events: this.rules.events.slice(), result: this.result || ""}; }
+  applyEv(ev) {
+    try {
+      if (ev[0] === "m") {
+        const p = parseInt(ev[1], 10), mv = toMove(ev[2]);
+        if (this.result) return true;
+        if (!mv || p !== this.b.turn || !moveOk(mv, this.rules.legal, E.PROMO4, 1)) return false;
+        this.play(mv);
+      } else if (ev[0] === "r") this.rules.resignSeat(parseInt(ev[1], 10));
+      else if (ev[0] === "end") { if (!this.result) this.result = String(ev[1]).slice(0, 60); }
+      return true;
+    } catch (e) { return false; }
+  }
+  update() { this.animating(); this.specUpdate(); }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], [this.fast ? "Speed: 4x" : "Speed: 1x", R(975, 650, 205, 40)]]; }
+  press(label) { if (label === "Menu") this.back(); else if (label.startsWith("Speed")) this.fast = !this.fast; }
+  click(p) { if (this.chatClick(p)) return; if (this.result && !this.anim) for (const [, r] of this.reviewButtons()) if (inR(r, p)) { savePrompt(this); return; } this.buttonsClick(p); }
+  key(e) { return this.chatKey(e) || super.key(e); }
+}
+mixin(SpecGame4, SpecViewMixin, ChatMixin);
+function makeSpectator(msg, peer) {
+  try {
+    const info = msg.info;
+    let g;
+    if (info.kind === 2 && LAN_VARIANTS.has(info.variant)) g = new SpecGame2(info, peer);
+    else if (info.kind === 4 && LAN4_VARIANTS.has(info.variant)) g = new SpecGame4(info, peer);
+    else return null;
+    g.replayEvents(Array.isArray(msg.events) ? msg.events : [], msg.result);
+    return g;
+  } catch (e) { console.error(e); return null; }
+}
+
+// ---- challenges ------------------------------------------------------------------------------------------------
+function describeChallenge(m) {
+  const label = VARIANT_LABEL[m.variant];
+  if (is4(m.variant)) {
+    const seat = m.seat, host = m.host_seat || 0, ally = m.teams && seat === (host + 2) % 4;
+    return label + (m.teams ? " 2v2" : "") + " - you'd be " + PLAYER_NAMES[seat] + (ally ? ", their ally" : "") + " (host is " + PLAYER_NAMES[host] + ")";
+  }
+  return label + " - you'd play " + (m.host_side === 1 ? "White" : "Black");
+}
+function validChallenge(m) {
+  if (m.type !== "challenge" || m.proto !== NET_PROTO) return false;
+  if (LAN_VARIANTS.has(m.variant)) return m.host_side === 1 || m.host_side === -1;
+  return LAN4_VARIANTS.has(m.variant) && [0, 1, 2, 3].includes(m.seat) && [0, 1, 2, 3].includes(m.host_seat) && m.seat !== m.host_seat;
+}
+const describeTinvite = m => "Tournament: " + VARIANT_LABEL[m.variant] + (m.teams ? " 2v2" : "") + " - " + (m.players || 0) + " players, " + m.rounds + " round" + (m.rounds > 1 ? "s" : "");
+const validTinvite = m => m.proto === NET_PROTO && (LAN_VARIANTS.has(m.variant) || LAN4_VARIANTS.has(m.variant)) && [1, 2, 3, 4].includes(m.rounds) && Number.isInteger(m.slot);
+
+// ---- the app's online state ------------------------------------------------------------------------------------
+const app = {lobby: null, inbox: null, td: null, tclient: null, tview: null, parked: null};
+function screenFor(name) { return {online: app.lobby, challenges: app.inbox, tournament: app.tview}[name] || new Menu(); }
+function beginNetGame(g) { setScreen(g); }
+function switchGame(g) {
+  if (screen && screen !== g && screen.net && screen.close) { screen.dead = true; screen.close(); }
+  dropParked();
+  beginNetGame(g);
+}
+function dropParked() { if (app.parked) { app.parked.dead = true; app.parked.close(); app.parked = null; } }
+function returnToMatch() { if (app.parked) { const g = app.parked; app.parked = null; setScreen(g); } }
+function leaveGame(g) {
+  if (g.tournament && !g.result) { app.parked = g; setScreen(app.tview); return; }
+  g.dead = true;
+  if (g.close) g.close();
+  setScreen(screenFor(g.backTo));
+}
+function tournamentRecord(rec, action) {
+  if (action === "save") {
+    const holder = {savedId: (findSaved(rec) || {}).id || null, record: () => rec};
+    savePrompt(holder);
+  } else {
+    const saved = findSaved(rec), r = saved || rec;
+    const back = () => app.tview;
+    switchGame(r.kind === 4 ? new Replay4(r, back) : new Replay2(r, back));
+  }
+}
+
+// ---- the Online play screen: challenge, watch, join a tournament -------------------------------------------------
+class Slot {
+  constructor() { this.text = ""; this.peer = null; this.state = ""; this.name = ""; this.note = ""; this.token = 0; }
+  reset(keepPeer = false) { if (this.peer && !keepPeer) this.peer.close(); this.peer = null; this.state = ""; this.name = ""; this.note = ""; this.token++; }
+}
+class Lobby {
+  constructor() {
+    this.menuLike = true; this.slots = [new Slot(), new Slot(), new Slot()]; this.watch = new Slot(); this.join = new Slot();
+    this.active = false; this.cVariant = null; this.cTeams = false; this.cSide = 1; this.cSeat = 0; this.status = ""; this.statusColor = MUTED;
+    const saved = store.get("addresses", {});
+    this.slots.forEach((s, i) => s.text = (saved.slots || [])[i] || ""); this.watch.text = saved.watch || ""; this.join.text = saved.join || "";
+  }
+  remember() { store.set("addresses", {slots: this.slots.map(s => s.text), watch: this.watch.text, join: this.join.text}); }
+  say(msg, color = MUTED) { this.status = msg; this.statusColor = color; }
+  back() { this.cancel(""); this.stopWatch(); this.stopJoin(); setScreen(new Menu()); }
+  four() { return is4(this.active ? this.cVariant : menuState.variant); }
+  nSlots() { return this.four() ? 3 : 1; }
+  inputRect(i) { return R(250, 250 + i * 56, 380, 44); }
+  seatOf(i) { return (this.cSeat + i + 1) % 4; }
+  slotLabel(i) {
+    if (!this.four()) return ["Opponent", TEXT];
+    const teams = this.active ? this.cTeams : menuState.teams, ally = teams && i === 1 ? " (ally)" : "";
+    if (!this.active && menuState.side4 === "random") return [teams ? (ally ? "Ally" : "Opponent") : "Player " + (i + 2), rgb(DEAD)];
+    const seat = this.active ? this.seatOf(i) : i + 1;
+    return [PLAYER_NAMES[seat] + ally, rgb(PLAYER_COLORS[seat])];
+  }
+  challenge() {
+    if (this.active) return;
+    const n = this.nSlots(), used = [...Array(n).keys()].filter(i => this.slots[i].text.trim());
+    if (!used.length) { this.say(n === 1 ? "Type an address or code first." : "Type at least one address or code.", ERR); return; }
+    for (const i of used) if (!parseAddr(this.slots[i].text)) { this.say("Bad address: " + this.slots[i].text.trim() + "  (an IP like 192.168.1.20, or a code like k3m-9q2)", ERR); return; }
+    this.remember();
+    this.active = true; this.cVariant = menuState.variant; this.cTeams = menuState.teams && is4(this.cVariant);
+    const side = menuState.side === "random" || menuState.side === "two" ? E.choice(["white", "black"]) : menuState.side;
+    this.cSide = side === "white" ? 1 : -1; this.cSeat = menuState.side4 === "random" ? Math.floor(Math.random() * 4) : 0;
+    for (const s of this.slots) s.reset();
+    this.say("Sending challenge" + (used.length > 1 ? "s" : "") + "...");
+    for (const i of used) {
+      const slot = this.slots[i], tok = slot.token;
+      slot.state = "connecting"; slot.note = "Connecting...";
+      dial(slot.text).then(conn => {
+        if (!this.active || slot.token !== tok || slot.state !== "connecting") { conn.close(); return; }
+        slot.peer = conn; slot.state = "waiting"; slot.note = "Waiting for answer...";
+        conn.send(this.challengeMsg(i));
+      }, why => {
+        if (slot.token !== tok || slot.state !== "connecting") return;
+        slot.state = "failed"; slot.note = "Failed"; this.say(slot.text.trim() + ": " + why, ERR);
+      });
+    }
+  }
+  challengeMsg(i) {
+    const m = {type: "challenge", proto: NET_PROTO, name: myName(), variant: this.cVariant};
+    if (is4(this.cVariant)) Object.assign(m, {seat: this.seatOf(i), host_seat: this.cSeat, teams: this.cTeams}); else m.host_side = -this.cSide;
+    return m;
+  }
+  cancel(status = "Challenge cancelled.") { for (const s of this.slots) { if (s.peer) s.peer.send({type: "cancel"}); s.reset(); } this.active = false; this.say(status || ""); }
+  startWatch() {
+    const w = this.watch;
+    if (w.state) return;
+    if (!parseAddr(w.text)) { this.say("Type the address or code of a player in the game you want to watch.", ERR); return; }
+    this.remember(); w.state = "connecting"; const tok = w.token;
+    this.say("Connecting to " + w.text.trim() + " to watch...");
+    dial(w.text).then(conn => {
+      if (w.token !== tok || w.state !== "connecting") { conn.close(); return; }
+      w.peer = conn; w.state = "waiting"; conn.send({type: "spectate", proto: NET_PROTO, name: myName()});
+      this.say("Asking to watch " + w.text.trim() + "'s game...");
+    }, why => { if (w.token === tok) this.stopWatch(w.text.trim() + ": " + why, ERR); });
+  }
+  stopWatch(status, color = MUTED) { this.watch.reset(); if (status !== undefined) this.say(status, color); }
+  startJoin() {
+    const j = this.join;
+    if (j.state) return;
+    if (!parseAddr(j.text)) { this.say("Type the organizer's address or code.", ERR); return; }
+    if (app.td && app.td.phase !== "setup" || app.tclient) { this.say("You're already in a tournament.", ERR); return; }
+    this.remember(); j.state = "connecting"; const tok = j.token;
+    this.say("Connecting to the organizer...");
+    dial(j.text).then(conn => {
+      if (j.token !== tok || j.state !== "connecting") { conn.close(); return; }
+      j.peer = conn; j.state = "waiting"; conn.send({type: "t_join", proto: NET_PROTO, name: myName()});
+      this.say("Asking for a seat...");
+    }, why => { if (j.token === tok) this.stopJoin(j.text.trim() + ": " + why, ERR); });
+  }
+  stopJoin(status, color = MUTED) { this.join.reset(); if (status !== undefined) this.say(status, color); }
+  pumpAux() {
+    const w = this.watch;
+    for (let msg = w.peer && w.peer.get(); w.peer && msg; msg = w.peer && w.peer.get()) {
+      if (msg.type === "spec_start") {
+        const g = makeSpectator(msg, w.peer);
+        if (!g) { this.stopWatch("Couldn't read that game (different game version?)", ERR); return; }
+        w.reset(true); this.say(""); app.inbox.declineAll(); beginNetGame(g); return;
+      }
+      if (msg.type === "decline") this.stopWatch("Can't watch: " + (msg.reason || "declined") + ".", ERR);
+      else if (msg.type === "_closed") this.stopWatch("Can't watch: the connection was closed.", ERR);
+    }
+    const j = this.join;
+    for (let msg = j.peer && j.peer.get(); j.peer && msg; msg = j.peer && j.peer.get()) {
+      if (msg.type === "t_joined" && validTinvite(msg)) {
+        const conn = j.peer; j.reset(true); this.say("");
+        app.inbox.declineAll(); app.tclient = new TClient(conn, msg); setScreen(app.tview); return;
+      }
+      if (msg.type === "decline") this.stopJoin("Can't join: " + (msg.reason || "declined") + ".", ERR);
+      else if (msg.type === "t_end") this.stopJoin("Can't join: " + (msg.reason || "the tournament ended") + ".", ERR);
+      else if (msg.type === "_closed") this.stopJoin("Can't join: the connection was closed.", ERR);
+    }
+  }
+  pump() {
+    this.pumpAux();
+    if (!this.active) return;
+    const four = this.four();
+    for (const slot of this.slots) {
+      for (let msg = slot.peer && slot.peer.get(); slot.peer && msg; msg = slot.peer && slot.peer.get()) {
+        const t = msg.type;
+        if (t === "accept" && slot.state === "waiting") {
+          slot.state = "accepted"; slot.name = String(msg.name || slot.peer.addr).slice(0, 20); slot.note = "Accepted - " + slot.name;
+          if (!four) { this.start2(slot); return; }
+        } else if (t === "decline") {
+          const reason = msg.reason || "declined";
+          slot.reset(); slot.state = "declined"; slot.note = reason === "busy" ? "Busy" : reason === "left" ? "Left" : "Declined";
+          if (!four) { this.cancel("Challenge declined (" + (reason === "busy" ? "they are busy" : reason) + ")."); this.statusColor = ERR; return; }
+        } else if (t === "_closed") {
+          slot.reset(); slot.state = "failed"; slot.note = "Hung up";
+          if (!four) { this.cancel("The other player hung up."); return; }
+        }
+      }
+    }
+    const states = this.slots.slice(0, this.nSlots()).map(s => s.state).filter(Boolean);
+    if (!four) { if (states.length && states.every(s => s === "failed")) this.active = false; return; }
+    if (states.some(s => s === "connecting" || s === "waiting")) return;
+    const acc = states.filter(s => s === "accepted").length;
+    if (acc && acc === states.length) this.start4();
+    else if (acc) { if (!this.status.startsWith("Not everyone")) this.say("Not everyone accepted - start with bots in the empty seats, or cancel."); }
+    else if (states.length) { this.cancel("Nobody accepted the challenge."); this.statusColor = ERR; }
+  }
+  start2(slot) {
+    const g = new NetGame2(this.cVariant, this.cSide, slot.peer, slot.name, "online");
+    slot.reset(true); this.cancel(""); app.inbox.declineAll(); beginNetGame(g);
+  }
+  start4() {
+    if (!this.active) return;
+    const names = [null, null, null, null], peers = {};
+    names[this.cSeat] = myName();
+    this.slots.forEach((slot, i) => { if (slot.state === "accepted" && slot.peer && slot.peer.alive) { names[this.seatOf(i)] = slot.name; peers[this.seatOf(i)] = slot.peer; } });
+    for (const pr of Object.values(peers)) pr.send({type: "start", names, elo: menuState.elo});
+    const g = new NetGame4(this.cVariant, this.cTeams, menuState.elo, this.cSeat, names, peers);
+    for (const slot of this.slots) slot.reset(Object.values(peers).includes(slot.peer));
+    this.cancel(""); app.inbox.declineAll(); beginNetGame(g);
+  }
+  readyWithBots() { if (!(this.active && this.four())) return false; const st = this.slots.map(s => s.state).filter(Boolean); return st.includes("accepted") && !st.some(x => x === "connecting" || x === "waiting"); }
+  edit(target, title) { prompt.show(title, target.text, v => { target.text = v.replace(/\s+/g, "").slice(0, 40); this.remember(); }); }
+  click(p) {
+    if (inR(R(80, 690, 200, 46), p)) return this.back();
+    if (inR(R(300, 690, 240, 46), p)) return setScreen(app.inbox);
+    if (inR(R(560, 690, 220, 46), p)) return openTournament();
+    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off") Online.start(); else Online.stop(); return; }
+    if (inR(R(250, 584, 380, 44), p) && !this.watch.state) return this.edit(this.watch, "Watch: address or code of a player in the game");
+    if (inR(R(650, 584, 190, 44), p)) { if (this.watch.state) this.stopWatch("Stopped."); else this.startWatch(); return; }
+    if (inR(R(250, 636, 380, 44), p) && !this.join.state) return this.edit(this.join, "Join a tournament: the organizer's address or code");
+    if (inR(R(650, 636, 190, 44), p)) { if (this.join.state) this.stopJoin("Stopped."); else this.startJoin(); return; }
+    if (this.active) {
+      if (inR(R(460, 470, 170, 50), p)) this.cancel();
+      else if (inR(R(650, 470, 250, 50), p) && this.readyWithBots()) this.start4();
+      return;
+    }
+    for (let i = 0; i < this.nSlots(); i++) if (inR(this.inputRect(i), p)) return this.edit(this.slots[i], this.four() ? "Address or code (empty = bot)" : "Opponent's address or code");
+    if (inR(R(250, 470, 190, 50), p)) this.challenge();
+  }
+  key(e) { if (e.key === "Enter" && !this.active) { this.challenge(); return true; } return false; }
+  drawBox(r, value, placeholder, active) {
+    rrect(r, "rgb(24,22,20)", 8); rrect(r, active ? ACCENT : inR(r, mousePos()) ? "rgb(110,106,100)" : "rgb(68,64,60)", 8, 2);
+    if (value) text(value, 28, r.x + 12, r.y + 11); else text(placeholder, 26, r.x + 12, r.y + 12, "rgb(100,96,90)");
+  }
+  draw() {
+    text("ONLINE PLAY", 64, W / 2, 46, TEXT, {center: true});
+    onlineHeader(80, 100);
+    const v = this.active ? this.cVariant : menuState.variant;
+    let what;
+    if (is4(v)) {
+      const teams = this.active ? this.cTeams : menuState.teams;
+      const color = this.active ? PLAYER_NAMES[this.cSeat] : menuState.side4 === "red" ? "Red" : "a random color";
+      what = VARIANT_LABEL[v] + (teams ? " (Teams 2v2)" : "") + ", you play " + color;
+    } else what = VARIANT_LABEL[v] + ", you play " + (this.active ? (this.cSide === 1 ? "White" : "Black") : {white: "White", black: "Black", random: "a random color", two: "a random color"}[menuState.side]);
+    text("Your challenge:  " + what, 24, 80, 160, TEXT);
+    text("(change the variant" + (is4(v) ? ", color, teams and bot Elo" : " and side") + " in the main menu)", 19, 80, 186, MUTED);
+    text(is4(v) ? "The other players: a browser's code or a Python player's IP address  (empty = bot)" : "Opponent: a browser's code (like k3m-9q2) or a Python player's IP address", 21, 80, 220, MUTED);
+    const n = this.nSlots();
+    for (let i = 0; i < n; i++) {
+      const slot = this.slots[i], r = this.inputRect(i), [label, col] = this.slotLabel(i);
+      if (is4(v)) circle(90, r.y + r.h / 2, 8, col);
+      text(label, 24, is4(v) ? 106 : 80, r.y + 12, TEXT);
+      this.drawBox(r, slot.text, i === 0 ? "k3m-9q2 or 192.168.1.20" : is4(v) ? "(bot)" : "", false);
+      if (this.active && slot.note) text(slot.note, 21, r.x + r.w + 16, r.y + 13, slot.state === "accepted" ? ACCENT : ["declined", "failed"].includes(slot.state) ? ERR : MUTED);
+      else if (this.active && is4(v) && !slot.state) text("Bot", 21, r.x + r.w + 16, r.y + 13, MUTED);
+    }
+    button(R(250, 470, 190, 50), "Challenge", false, !this.active);
+    if (this.active) button(R(460, 470, 170, 50), "Cancel");
+    if (this.readyWithBots()) button(R(650, 470, 250, 50), "Start with bots");
+    if (this.status) for (const [k, l] of wrap(this.status, 22, 880).slice(0, 2).entries()) text(l, 22, W / 2, 540 + k * 22, this.statusColor, {center: true});
+    text("Watch a game", 24, 80, 596, TEXT);
+    this.drawBox(R(250, 584, 380, 44), this.watch.text, "a player's address or code", !!this.watch.state);
+    button(R(650, 584, 190, 44), this.watch.state ? "Stop" : "Watch");
+    text("Join tournament", 24, 80, 648, TEXT);
+    this.drawBox(R(250, 636, 380, 44), this.join.text, "the organizer's address or code", !!this.join.state);
+    button(R(650, 636, 190, 44), this.join.state ? "Stop" : "Join");
+    button(R(80, 690, 200, 46), "Back");
+    app.inbox.drawButton(R(300, 690, 240, 46));
+    button(R(560, 690, 220, 46), "Tournament");
+  }
+}
+function onlineHeader(x, y) {
+  const st = Online.state;
+  const msg = st === "on" ? "Your code:  " + Online.code() + "   - browsers can challenge you with it" :
+              st === "connecting" ? "Going online..." : st === "error" ? Online.error : "Receiving challenges is off";
+  text(msg, 28, x, y, st === "on" ? ACCENT : st === "error" ? ERR : MUTED);
+  button(R(670, 92, 250, 40), "Receive challenges: " + (st === "off" ? "OFF" : "ON"), st === "on");
+  text("Python players can't reach browsers, so you connect to them: type their IP address. Codes work across networks.", 18, x, y + 34, MUTED);
+}
+
+// ---- incoming connections: challenges, spectators, tournament invites -------------------------------------------
+class Inbox {
+  constructor() { this.menuLike = true; this.entries = []; this.joined = null; this.unseen = 0; }
+  ready() { return this.entries.filter(e => e.msg); }
+  remove(e, send) { if (send) e.peer.send(send); e.peer.close(); const k = this.entries.indexOf(e); if (k >= 0) this.entries.splice(k, 1); if (e === this.joined) this.joined = null; }
+  declineAll(keep) { for (const e of this.entries.slice()) if (e !== keep) this.remove(e, {type: "decline", reason: "busy"}); }
+  busy() { return !!(app.tclient || (app.td && app.td.phase !== "setup") || app.parked || (screen && screen.net)); }
+  back() { setScreen(new Menu()); }
+  spectate(e, msg) {
+    const g = (screen instanceof NetGame2 || screen instanceof NetGame4) ? screen : null, who = String(msg.name || e.peer.addr).slice(0, 20);
+    if (msg.proto !== NET_PROTO) this.remove(e, {type: "decline", reason: "different game version"});
+    else if (!g) this.remove(e, {type: "decline", reason: "they aren't playing an online game right now"});
+    else if (g.specs.length >= g.MAX_SPECS) this.remove(e, {type: "decline", reason: "too many spectators"});
+    else { this.entries.splice(this.entries.indexOf(e), 1); g.addSpectator(e.peer, who); toast(who + " is watching your game"); }
+  }
+  tJoin(e, msg) {
+    const td = app.td;
+    if (msg.proto !== NET_PROTO) this.remove(e, {type: "decline", reason: "different game version"});
+    else if (!td || td.phase !== "inviting") this.remove(e, {type: "decline", reason: "no tournament there is waiting for players"});
+    else if (td.addJoiner(e.peer, msg) === null) this.remove(e, {type: "decline", reason: "the tournament is full"});
+    else { this.entries.splice(this.entries.indexOf(e), 1); toast(String(msg.name || e.peer.addr).slice(0, 20) + " joined your tournament"); }
+  }
+  pump() {
+    while (Online.incoming.length) {
+      const p = Online.incoming.shift();
+      if (this.entries.length >= 10) { p.send({type: "decline", reason: "busy"}); p.close(); }
+      else this.entries.push({peer: p, msg: null, since: performance.now()});
+    }
+    for (const e of this.entries.slice()) {
+      while (this.entries.includes(e)) {
+        const msg = e.peer.get();
+        if (!msg) break;
+        const t = msg.type;
+        if (!e.msg) {
+          if (t === "spectate") this.spectate(e, msg);
+          else if (t === "t_join") this.tJoin(e, msg);
+          else if ((t === "challenge" || t === "t_invite") && (this.busy() || this.ready().length >= 6)) this.remove(e, {type: "decline", reason: "busy"});
+          else if (t === "t_invite" && validTinvite(msg)) { e.msg = msg; toast("Tournament invite from " + String(msg.name || e.peer.addr).slice(0, 20) + " - see Challenges", 6); this.unseen++; }
+          else if (t === "challenge" && validChallenge(msg)) { e.msg = msg; toast("Challenge from " + String(msg.name || e.peer.addr).slice(0, 20) + " - see Challenges", 6); this.unseen++; }
+          else if (t === "challenge" || t === "t_invite") this.remove(e, {type: "decline", reason: "different game version"});
+          else if (t === "_closed") this.remove(e);
+        } else if (t === "_closed" || t === "cancel" || t === "t_end") {
+          if (e === this.joined) toast("The host cancelled the 4 Player game", 5);
+          this.remove(e);
+        } else if (t === "start" && e === this.joined) { this.start4(e, msg); return; }
+      }
+      if (this.entries.includes(e) && !e.msg && performance.now() - e.since > 10000) this.remove(e);
+    }
+  }
+  accept(e) {
+    const m = e.msg;
+    if (m.type === "t_invite") {
+      e.peer.send({type: "t_accept", name: myName()});
+      this.entries.splice(this.entries.indexOf(e), 1); this.declineAll();
+      app.tclient = new TClient(e.peer, m); setScreen(app.tview); return;
+    }
+    e.peer.send({type: "accept", name: myName()});
+    const who = String(m.name || e.peer.addr).slice(0, 20);
+    if (is4(m.variant)) { this.joined = e; return; }
+    this.entries.splice(this.entries.indexOf(e), 1); this.declineAll();
+    beginNetGame(new NetGame2(m.variant, m.host_side, e.peer, who, "challenges"));
+  }
+  start4(e, msg) {
+    const m = e.msg, names = msg.names;
+    if (!Array.isArray(names) || names.length !== 4) { this.remove(e); return; }
+    this.entries.splice(this.entries.indexOf(e), 1); this.joined = null; this.declineAll();
+    switchGame(new NetGame4(m.variant, !!m.teams, parseInt(msg.elo, 10) || 900, m.seat, names, null, e.peer));
+  }
+  rows() { return this.ready().map((e, n) => { const y = 165 + n * 74; return [e, R(80, y, 840, 66), R(630, y + 12, 130, 42), R(775, y + 12, 130, 42)]; }); }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    if (inR(R(300, 680, 200, 50), p)) return setScreen(app.lobby);
+    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off") Online.start(); else Online.stop(); return; }
+    for (const [e, , acc, dec] of this.rows()) {
+      if (e === this.joined) { if (inR(dec, p)) this.remove(e, {type: "decline", reason: "left"}); }
+      else if (inR(acc, p) && !this.joined) { this.accept(e); return; }
+      else if (inR(dec, p)) this.remove(e, {type: "decline", reason: "declined"});
+    }
+  }
+  draw() {
+    text("CHALLENGES", 64, W / 2, 46, TEXT, {center: true});
+    onlineHeader(80, 100);
+    this.unseen = 0;
+    const rows = this.rows();
+    if (!rows.length) {
+      text("No challenges yet.", 34, W / 2, 300, MUTED, {center: true});
+      text(Online.state === "on" ? "Challenges sent to your code show up here, even while you play a bot." : "Turn on Receive challenges so friends' browsers can challenge you.", 22, W / 2, 340, MUTED, {center: true});
+    }
+    for (const [e, r, acc, dec] of rows) {
+      const m = e.msg, joined = e === this.joined;
+      rrect(r, "rgb(24,22,20)", 10); rrect(r, joined ? ACCENT : "rgb(68,64,60)", 10, 2);
+      text(String(m.name || "Someone").slice(0, 20) + "  (" + e.peer.addr + ")", 26, r.x + 16, r.y + 10);
+      text(m.type === "t_invite" ? describeTinvite(m) : describeChallenge(m), 21, r.x + 16, r.y + 40, MUTED);
+      if (joined) { text("Joined - waiting for the host...", 21, acc.x + acc.w - 6, acc.y + 12, ACCENT, {right: true}); button(dec, "Leave"); }
+      else { button(acc, "Accept", false, !this.joined); button(dec, "Decline"); }
+    }
+    button(R(80, 680, 200, 50), "Back"); button(R(300, 680, 200, 50), "Online play");
+  }
+  drawButton(r) { const n = this.ready().length; button(r, n ? "Challenges (" + n + ")" : "Challenges", n > 0); }
+}
+
+// ---- tournaments: single elimination, run on the organizer's device ---------------------------------------------
+const T_SWITCH_DELAY = 5;
+function tLayout(v, teams) { if (!is4(v)) return [2, 1, 4]; return teams ? [4, 2, 4] : [4, 1, 2]; }
+function tRoundSizes(v, teams, rounds) { const [k, adv] = tLayout(v, teams); const sizes = [k]; for (let i = 0; i < rounds - 1; i++) sizes.unshift(sizes[0] * k / adv); return sizes; }
+function buildClientGame(info, peer) {
+  let g;
+  if (info.kind === 2) g = new NetGame2(info.variant, parseInt(info.side, 10), peer, String(info.opp || "?").slice(0, 20), "tournament");
+  else { g = new NetGame4(info.variant, !!info.teams, parseInt(info.elo, 10) || 900, parseInt(info.seat, 10), info.names, null, peer); g.backTo = "tournament"; }
+  g.tournament = true; g.hint = "Tournament match over - Menu goes back to the bracket";
+  return g;
+}
+class Relay2 {
+  constructor(td, match, white, black) {
+    this.td = td; this.match = match; this.variant = td.v;
+    this.board = new E.Board(E.boardVariant(td.v)); this.board.history.push(this.board.key()); this.legal = this.board.legal();
+    this.players = {1: white, "-1": black}; this.ends = {1: null, "-1": null};
+    this.blitz = td.v === "blitz"; this.clock = {1: 180, "-1": 180}; this.tick = performance.now();
+    this.events = []; this.specs = []; this.result = null; this.winner = null; this.bot = null; this.replays = 0; this.replayAt = null;
+    this.engine = new Engine();
+  }
+  name(s) { return this.players[s].label(); }
+  color(s) { return s === 1 ? "White" : "Black"; }
+  start() { for (const s of [1, -1]) if (this.players[s].isHuman()) this.ends[s] = this.td.join(this.players[s], {kind: 2, variant: this.variant, side: s, opp: this.name(-s)}); }
+  forward(s, m) { if (this.ends[s]) this.ends[s].send(m); }
+  clockObj() { return {"1": Math.round(this.clock[1] * 100) / 100, "-1": Math.round(this.clock[-1] * 100) / 100}; }
+  specInfo() { return {kind: 2, variant: this.variant, white: this.name(1), black: this.name(-1), clock: this.clockObj()}; }
+  addSpectator(end) { end.send({type: "spec_start", info: this.specInfo(), events: this.events, result: this.result}); this.specs.push(end); }
+  specSend(m) { for (const e of this.specs) e.send(m); }
+  specPump() { for (const e of this.specs.slice()) { for (let m = e.get(); m && m.type !== "_closed"; m = e.get()) {} if (!e.alive) this.specs.splice(this.specs.indexOf(e), 1); } }
+  apply(mv) {
+    const b = this.board, mover = b.turn;
+    b.make(mv); b.history.push(b.key()); this.legal = b.legal();
+    const ev = ["m", mv.slice(), this.clockObj()];
+    this.events.push(ev); this.specSend({type: "spec", ev});
+    if (!this.legal.length) { if (b.in_check()) this.finish(mover, "Checkmate"); else this.draw("stalemate"); }
+    else if (b.halfmove >= 100) this.draw("50-move rule");
+    else if (b.history.filter(k => k === b.key()).length >= 3) this.draw("repetition");
+    else if (!b.military && b.insufficient()) this.draw("insufficient material");
+    else if (this.events.length >= 400) { const sc = b.evaluate(); if (sc === 0) this.draw("move limit"); else this.finish(sc > 0 ? 1 : -1, "On material"); }
+  }
+  draw(why) {
+    if (this.replays >= 3) { this.finish(E.choice([1, -1]), "Drawn " + (this.replays + 1) + " times, coin toss"); return; }
+    this.result = "Draw (" + why + ") - replaying with colors swapped";
+    this.replayAt = performance.now() + 3000;
+    this.specSend({type: "spec", ev: ["end", this.result]});
+    for (const s of [1, -1]) this.forward(s, {type: "over", text: this.result});
+    this.td.replayPending(this.match, this.name(1) + " vs " + this.name(-1) + ": draw (" + why + ") - replaying with colors swapped");
+  }
+  replay() {
+    const nw = new Relay2(this.td, this.match, this.players[-1], this.players[1]);
+    nw.replays = this.replays + 1; nw.start();
+    for (const e of this.specs) if (e.alive) nw.addSpectator(e);
+    this.specs = []; this.engine.cancel();
+    return nw;
+  }
+  finish(winner, why) {
+    if (this.result && !this.replayAt) return;
+    this.winner = winner; this.result = why + " - " + this.color(winner) + " wins"; this.replayAt = null;
+    this.specSend({type: "spec", ev: ["end", this.result]});
+    for (const s of [1, -1]) this.forward(s, {type: "over", text: this.result});
+    this.engine.cancel();
+    this.td.matchDone(this.match, [this.players[winner].slot], this.result);
+  }
+  onMsg(s, msg) {
+    const t = msg.type;
+    if (t === "move") {
+      if (this.result || this.board.turn !== s) return;
+      const mv = toMove(msg.m);
+      if (!mv || !moveOk(mv, this.legal, E.PROMO_KIND, 4)) return;
+      if (typeof msg.clock === "number") this.clock[s] = msg.clock;
+      this.forward(-s, msg); this.apply(mv);
+    } else if (t === "resign" || t === "timeout" || t === "_closed") {
+      if (!this.result) { this.forward(-s, {type: t === "timeout" ? "timeout" : "resign"}); this.finish(-s, this.color(s) + " " + {resign: "resigned", timeout: "ran out of time", _closed: "left"}[t]); }
+    } else if (t === "chat") {
+      const c = cleanChat(msg.text);
+      if (c) { this.forward(-s, {type: "chat", text: c}); this.specSend({type: "spec_chat", who: this.name(s).slice(0, 12), text: c, color: OPP_COLOR}); }
+    }
+  }
+  pump() {
+    const now = performance.now(), dt = (now - this.tick) / 1000; this.tick = now;
+    for (const s of [1, -1]) { const e = this.ends[s]; for (let msg = e && e.get(); msg; msg = e.get()) this.onMsg(s, msg); }
+    this.specPump();
+    if (this.result) return;
+    const turn = this.board.turn;
+    if (this.blitz) {
+      this.clock[turn] -= dt;
+      if (this.clock[turn] < -6) { this.forward(-turn, {type: "timeout"}); this.finish(-turn, this.color(turn) + " ran out of time"); return; }
+    }
+    if (this.ends[turn] !== null || this.players[turn].isHuman()) return;
+    if (!this.bot) {
+      const elo = this.td.elo, bothBots = this.ends[-turn] === null, tl = bothBots ? Math.min(E.LEVELS[elo][3], 0.4) : E.LEVELS[elo][3];
+      const job = {done: false, move: null, t0: now, delay: bothBots ? 750 : 300};
+      this.bot = job;
+      this.engine.run({cmd: "bot", state: stateOf(this.board, this.variant), elo, tlimit: tl}, d => { job.move = d.move; job.done = true; });
+    } else if (this.bot.done && now - this.bot.t0 > this.bot.delay) {
+      let mv = this.bot.move; this.bot = null;
+      mv = mv && this.legal.find(x => E.sameMove(x, mv)); if (!mv) mv = E.choice(this.legal);
+      if (this.blitz) this.clock[turn] += 2;
+      this.forward(-turn, {type: "move", m: mv.slice(), clock: Math.round(this.clock[turn] * 100) / 100});
+      this.apply(mv);
+    }
+  }
+}
+function hubWinners(hub) {
+  const b = hub.b;
+  if (hub.teams) {
+    const a = b.score[0] + b.score[2], c = b.score[1] + b.score[3], out0 = !(b.alive[0] || b.alive[2]), out1 = !(b.alive[1] || b.alive[3]);
+    const t = out1 !== out0 ? (out1 ? 0 : 1) : a !== c ? (a > c ? 0 : 1) : E.choice([0, 1]);
+    return [t, t + 2];
+  }
+  const top = Math.max(...b.score);
+  return [E.choice([0, 1, 2, 3].filter(i => b.score[i] === top))];
+}
+class TPlayer {
+  constructor(slot, kind, name, conn = null) { this.slot = slot; this.kind = kind; this.name = name; this.conn = conn; this.routes = new Map(); this.watchEnd = null; this.gone = false; }
+  isHuman() { return this.kind === "you" || (this.kind === "remote" && !this.gone); }
+  label() { return this.kind === "bot" ? this.name : this.name + (this.gone ? " (left)" : ""); }
+}
+
+class TChat {                                        // the chat panel on the bracket screen
+  constructor(send) { this.chatInit(); this.tab = "chat"; this.sendFn = send; this.away = 0; }
+  chatRects() { const off = R(-500, -500, 1, 1); return [off, off, null, R(760, 640, 230, 36)]; }
+  sendChat(msg) { this.sendFn(msg); this.chatAdd("You", msg, ME_COLOR); }
+  receive(who, msg, onScreen) { msg = cleanChat(msg); if (!msg) return; this.chatAdd(who ? String(who).slice(0, 12) : null, msg, who ? OPP_COLOR : C_MUTED); if (!onScreen && who) this.away++; }
+  drawPanel() {
+    rrect(R(750, 108, 244, 574), PANEL, 10);
+    text("Tournament chat", 26, 760, 118, TEXT);
+    this.away = 0;
+    this.drawChatLines(760, 150, 634, 230);
+    this.drawChatBox(R(760, 640, 230, 36), null);
+  }
+}
+mixin(TChat, ChatMixin);
+
+class TDirector {
+  constructor() {
+    this.menuLike = true; this.phase = "setup"; this.rounds = 2; this.texts = store.get("t_slots", new Array(32).fill("")); this.mePlaying = true;
+    this.status = ""; this.statusColor = MUTED; this.invites = {}; this.players = []; this.matches = [];
+    this.me = new TPlayer(null, "you", myName()); this.cid = 0; this.roundDoneAt = null; this.champions = null; this.curRound = -1; this.dirty = false;
+    this.chat = new TChat(m => this.postChat(this.me, m));
+  }
+  teams() { return menuState.teams && is4(menuState.variant); }
+  maxRounds() { return tLayout(menuState.variant, this.teams())[2]; }
+  nPlayers() { if (this.phase === "setup") this.rounds = Math.max(1, Math.min(this.rounds, this.maxRounds())); return tRoundSizes(this.phase === "setup" ? menuState.variant : this.v, this.phase === "setup" ? this.teams() : this.tm, this.rounds)[0]; }
+  say(msg, color = MUTED) { this.status = msg; this.statusColor = color; }
+  back() { setScreen(new Menu()); }
+  slotRect(i) { return R(80 + Math.floor(i / 8) * 215, 220 + (i % 8) * 40, 200, 34); }
+  beginInvites() {
+    this.me.name = myName();
+    const n = this.nPlayers();
+    this.v = menuState.variant; this.tm = this.teams(); this.elo = menuState.elo; this.invites = {};
+    for (let i = 0; i < n; i++) {
+      if (this.mePlaying && i === 0) continue;
+      const txt = (this.texts[i] || "").trim();
+      if (!txt) continue;
+      if (!parseAddr(txt)) { this.say("Slot " + (i + 1) + ": bad address '" + txt + "'", ERR); return; }
+    }
+    store.set("t_slots", this.texts);
+    this.phase = "inviting";
+    for (let i = 0; i < n; i++) {
+      if (this.mePlaying && i === 0) continue;
+      const txt = (this.texts[i] || "").trim();
+      if (!txt) continue;
+      const inv = this.invites[i] = {state: "connecting", peer: null, name: "", note: "Connecting..."};
+      dial(txt).then(conn => {
+        if (this.invites[i] !== inv || inv.state !== "connecting") { conn.close(); return; }
+        inv.peer = conn; inv.state = "waiting"; inv.note = "Waiting...";
+        conn.send({type: "t_invite", proto: NET_PROTO, name: this.me.name, variant: this.v, teams: this.tm, rounds: this.rounds, slot: i, players: n});
+      }, why => { if (this.invites[i] === inv && inv.state === "connecting") { inv.state = "failed"; inv.note = String(why).split(" (")[0].slice(0, 22); } });
+    }
+    this.say(Object.keys(this.invites).length ? "Sending invitations..." : this.openNote());
+  }
+  cancelInvites() {
+    for (const inv of Object.values(this.invites)) if (inv.peer) { inv.peer.send({type: "t_end", reason: "The organizer cancelled the tournament"}); inv.peer.close(); }
+    this.invites = {}; this.phase = "setup"; this.say("Cancelled.");
+  }
+  pending() { return Object.values(this.invites).some(inv => inv.state === "connecting" || inv.state === "waiting"); }
+  freeSlots() { return [...Array(this.nPlayers()).keys()].filter(i => !(this.mePlaying && i === 0) && !(i in this.invites)); }
+  openNote() { return this.freeSlots().length ? "Empty seats can be joined with Join tournament (your code" + (Online.state === "on" ? " " + Online.code() : "") + ") - or press Start and bots fill them." : ""; }
+  pushPreview() { const st = this.previewState(); for (const inv of Object.values(this.invites)) if (inv.state === "accepted" && inv.peer) inv.peer.send({type: "t_state", state: st}); }
+  addJoiner(peer, msg) {
+    const free = this.freeSlots();
+    if (this.phase !== "inviting" || !free.length) return null;
+    const i = free[0], name = (cleanName(msg.name) || peer.addr).slice(0, 16);
+    this.invites[i] = {state: "accepted", peer, name, note: "Joined - " + name};
+    peer.send({type: "t_joined", proto: NET_PROTO, name: this.me.name, variant: this.v, teams: this.tm, rounds: this.rounds, slot: i, players: this.nPlayers()});
+    this.pushPreview(); this.note(name + " joined");
+    if (!this.pending() && !this.freeSlots().length) this.start(); else this.say(this.openNote());
+    return i;
+  }
+  pumpInvites() {
+    for (const [ik, inv] of Object.entries(this.invites)) {
+      const i = +ik, p = inv.peer;
+      while (p && (inv.state === "waiting" || inv.state === "accepted")) {
+        const msg = p.get();
+        if (!msg) break;
+        const t = msg.type;
+        if (t === "t_chat" && inv.state === "accepted") { this.postChat(i, msg.text, inv.name); continue; }
+        if (t === "t_accept" && inv.state === "waiting") { inv.state = "accepted"; inv.name = String(msg.name || p.addr).slice(0, 16); inv.note = "Joined - " + inv.name; this.pushPreview(); }
+        else if (t === "decline" || t === "_closed") {
+          inv.state = "declined"; inv.note = t === "_closed" ? "Left" : msg.reason === "busy" ? "Busy" : "Declined";
+          p.close(); inv.peer = null;
+        }
+      }
+    }
+    if (this.phase === "inviting" && !this.pending()) {
+      if (Object.values(this.invites).every(inv => inv.state === "accepted") && !this.freeSlots().length) this.start();
+      else if (this.status.startsWith("Sending")) this.say(this.openNote());
+    }
+  }
+  previewState() {
+    const names = [];
+    for (let i = 0; i < this.nPlayers(); i++) {
+      const inv = this.invites[i];
+      if (this.mePlaying && i === 0) names.push(this.me.name);
+      else if (inv && inv.state === "accepted") names.push(inv.name);
+      else if (inv && (inv.state === "connecting" || inv.state === "waiting")) names.push("(invited)");
+      else names.push("Bot " + (i + 1));
+    }
+    return {variant: this.v, teams: this.tm, rounds: this.rounds, names, matches: [], champions: null, phase: "waiting"};
+  }
+  start() {
+    this.players = [];
+    for (let i = 0; i < this.nPlayers(); i++) {
+      const inv = this.invites[i];
+      if (this.mePlaying && i === 0) { this.me.slot = 0; this.players.push(this.me); }
+      else if (inv && inv.state === "accepted" && inv.peer && inv.peer.alive) this.players.push(new TPlayer(i, "remote", inv.name, inv.peer));
+      else { if (inv && inv.peer) inv.peer.close(); this.players.push(new TPlayer(i, "bot", "Bot " + (i + 1))); }
+    }
+    if (!this.mePlaying) this.me.slot = null;
+    this.invites = {}; this.phase = "running"; this.say("");
+    app.inbox.declineAll();
+    setScreen(app.tview);
+    this.startRound(0);
+  }
+  remotes() { return this.players.filter(p => p.kind === "remote" && !p.gone); }
+  chatPeers() {
+    if (this.phase === "inviting") return Object.entries(this.invites).filter(([, inv]) => inv.state === "accepted" && inv.peer).map(([i, inv]) => [+i, inv.peer]);
+    return this.remotes().map(p => [p, p.conn]);
+  }
+  postChat(sender, msg, name = null) {
+    msg = cleanChat(msg);
+    if (!msg) return;
+    if (name === null && sender !== null && sender !== this.me) name = sender instanceof TPlayer ? sender.label() : String(sender);
+    if (sender === this.me) name = this.me.name;
+    else this.chat.receive(name, msg, screen === app.tview);
+    for (const [key, conn] of this.chatPeers()) if (key !== sender) conn.send({type: "t_chat", who: name, text: msg});
+  }
+  note(msg) { this.postChat(null, msg); }
+  nextCid() { return ++this.cid; }
+  stopWatch(p) { if (p.watchEnd) { p.watchEnd.close(); p.watchEnd = null; } }
+  join(p, info) {
+    this.stopWatch(p);
+    if (p.kind === "you") { const [a, b] = pipePair(); switchGame(buildClientGame(info, b)); return a; }
+    const cid = this.nextCid(), vp = new VirtualPeer(p.conn, cid);
+    p.routes.set(cid, vp);
+    p.conn.send(Object.assign({}, info, {type: "t_match", c: cid}));
+    return vp;
+  }
+  watch(p, mid) {
+    const m = Number.isInteger(mid) ? this.matches[mid] : null;
+    if (!m || m.status !== "live") return;
+    if (p.isHuman() && p.slot !== null && this.matches.some(x => x.status === "live" && x.slots.includes(p.slot))) return;
+    this.stopWatch(p);
+    if (p.kind === "you") {
+      const [a, b] = pipePair();
+      m.server.addSpectator(a, p.name);
+      const g = makeSpectator(b.get(), b);
+      if (g) { g.backTo = "tournament"; p.watchEnd = a; switchGame(g); }
+      return;
+    }
+    const cid = this.nextCid(), vp = new VirtualPeer(p.conn, cid);
+    p.routes.set(cid, vp); p.conn.send({type: "t_watching", c: cid});
+    m.server.addSpectator(vp, p.label()); p.watchEnd = vp;
+  }
+  startRound(r) {
+    const [k] = tLayout(this.v, this.tm);
+    const entrants = r === 0 ? this.players.map((_, i) => i) : this.matches.filter(m => m.round === r - 1).flatMap(m => m.winners);
+    this.curRound = r; this.roundDoneAt = null;
+    this.note(r === this.rounds - 1 ? "Final started" : "Round " + (r + 1) + " started");
+    for (let j = 0; j < entrants.length; j += k) {
+      const m = {id: this.matches.length, round: r, slots: entrants.slice(j, j + k), status: "live", winners: [], note: "", server: null, seatSlot: null};
+      this.matches.push(m); this.startMatch(m);
+    }
+    this.dirty = true;
+  }
+  startMatch(m) {
+    const ps = m.slots.map(s => this.players[s]);
+    if (ps.length === 2) { if (Math.random() < 0.5) ps.reverse(); m.server = new Relay2(this, m, ps[0], ps[1]); m.server.start(); return; }
+    let seats;
+    if (this.tm) { const pairs = shuffle([ps.slice(0, 2), ps.slice(2)]); seats = [pairs[0][0], pairs[1][0], pairs[0][1], pairs[1][1]]; }
+    else seats = shuffle(ps.slice());
+    m.seatSlot = seats.map(p => p.slot);
+    const names = seats.map(p => p.label()), peers = {};
+    const hub = new NetGame4(this.v, this.tm, this.elo, -1, names, peers);
+    hub.tournament = true; m.server = hub;
+    seats.forEach((p, seat) => { if (p.isHuman()) peers[seat] = this.join(p, {kind: 4, variant: this.v, teams: this.tm, seat, names, elo: this.elo}); });
+  }
+  replayPending(m, msg) { m.note = "Draw - replaying"; this.dirty = true; this.note(msg); }
+  matchRecord(mid) {
+    const m = Number.isInteger(mid) ? this.matches[mid] : null;
+    if (!m || m.status !== "done" || !m.server) return null;
+    const base = {version: 2, date: dateStr(), variant: this.v, tournament: true, round: m.round + 1}, srv = m.server;
+    if (srv instanceof Relay2) Object.assign(base, {kind: 2, white: srv.name(1), black: srv.name(-1), result: srv.result || m.note, moves: srv.events.filter(e => e[0] === "m").map(e => e[1]), analysis: null});
+    else Object.assign(base, {kind: 4, teams: this.tm, elo: this.elo, events: srv.events.slice(), names: srv.names.map((n, p) => n || PLAYER_NAMES[p] + " bot"), result: srv.neutralResult() || m.note});
+    return base;
+  }
+  recordAction(mid, action) { const rec = this.matchRecord(mid); if (rec) tournamentRecord(rec, action); }
+  matchDone(m, winnerSlots, note) {
+    if (m.status === "done") return;
+    m.status = "done"; m.winners = winnerSlots; m.note = note; this.dirty = true;
+    const out = m.slots.filter(s => !winnerSlots.includes(s)).map(s => this.players[s].label());
+    this.note(winnerSlots.map(s => this.players[s].label()).join(" & ") + " advance" + (winnerSlots.length > 1 ? "" : "s") + " (" + out.join(", ") + " out)");
+  }
+  pump() {
+    if (this.phase === "setup" || this.phase === "inviting") { this.pumpInvites(); return; }
+    for (const p of this.remotes()) {
+      for (let msg = p.conn.get(); msg; msg = p.conn.get()) {
+        if (routeChannelMsg(p.routes, msg)) continue;
+        const t = msg.type;
+        if (t === "t_watch") this.watch(p, msg.match);
+        else if (t === "t_record") { const rec = this.matchRecord(msg.match); if (rec) p.conn.send({type: "t_record", match: msg.match, record: rec}); }
+        else if (t === "t_chat") this.postChat(p, msg.text);
+        else if (t === "_closed") { p.gone = true; this.note(p.name + " left the tournament"); for (const vp of p.routes.values()) vp.feed({type: "_closed"}); this.dirty = true; break; }
+      }
+    }
+    for (const m of this.matches) {
+      if (!m.server) continue;
+      if (m.server instanceof Relay2) {
+        if (m.server.replayAt && performance.now() >= m.server.replayAt && m.status === "live") {
+          m.server.replayAt = null; m.server = m.server.replay(); m.note = "Replay " + m.server.replays + " (after a draw)"; this.dirty = true;
+        }
+        m.server.pump();
+      } else {
+        m.server.update();
+        if (m.server.result && m.status === "live") this.matchDone(m, hubWinners(m.server).map(s => m.seatSlot[s]), m.server.neutralResult() || m.server.result);
+      }
+    }
+    if (this.phase === "running") {
+      const live = this.matches.filter(m => m.round === this.curRound && m.status === "live");
+      if (!live.length) {
+        if (this.curRound === this.rounds - 1) {
+          this.champions = this.matches.filter(m => m.round === this.curRound).flatMap(m => m.winners);
+          this.phase = "done"; this.dirty = true;
+          this.note("Champion: " + this.champions.map(s => this.players[s].label()).join(" & "));
+        } else if (this.roundDoneAt === null) { this.roundDoneAt = performance.now(); this.dirty = true; }
+        else if ((performance.now() - this.roundDoneAt) / 1000 > T_SWITCH_DELAY) this.startRound(this.curRound + 1);
+      }
+    }
+    if (this.dirty) { this.dirty = false; const st = this.state(); for (const p of this.remotes()) p.conn.send({type: "t_state", state: st}); }
+  }
+  state() {
+    if (this.phase === "setup") return null;
+    if (this.phase === "inviting") return this.previewState();
+    return {variant: this.v, teams: this.tm, rounds: this.rounds, names: this.players.map(p => p.label()),
+            matches: this.matches.map(m => ({id: m.id, round: m.round, slots: m.slots, status: m.status, winners: m.winners, note: m.note})),
+            champions: this.champions, phase: this.phase === "done" ? "done" : "running", next_in: this.nextIn(), next_round: this.curRound + 1};
+  }
+  nextIn() { if (this.phase !== "running" || this.roundDoneAt === null) return null; return Math.max(0, T_SWITCH_DELAY - (performance.now() - this.roundDoneAt) / 1000); }
+  shutdown(reason = "The organizer ended the tournament") {
+    if (this.phase === "inviting") this.cancelInvites();
+    for (const p of this.players) if (p.kind === "remote" && !p.gone) { p.conn.send({type: "t_end", reason}); p.conn.close(); }
+    for (const m of this.matches) { if (m.server instanceof NetGame4) m.server.specClose(); else if (m.server) m.server.engine.cancel(); }
+    this.phase = "setup";
+  }
+  // setup screen
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    if (this.phase === "inviting") {
+      if (inR(R(770, 560, 130, 50), p)) this.cancelInvites();
+      else if (inR(R(500, 560, 250, 50), p) && !this.pending()) this.start();
+      return;
+    }
+    for (let n = 0; n < 4; n++) if (inR(R(200 + n * 70, 128, 60, 36), p) && n + 1 <= this.maxRounds()) this.rounds = n + 1;
+    if (inR(R(520, 128, 190, 36), p)) this.mePlaying = !this.mePlaying;
+    if (inR(R(730, 128, 170, 36), p)) { const n = this.nPlayers(), st = this.mePlaying ? 1 : 0, part = shuffle(this.texts.slice(st, n)); this.texts.splice(st, part.length, ...part); }
+    for (let i = 0; i < this.nPlayers(); i++) if (inR(this.slotRect(i), p) && !(this.mePlaying && i === 0))
+      return prompt.show("Player " + (i + 1) + ": address or code (empty = bot)", this.texts[i] || "", v => { this.texts[i] = v.replace(/\s+/g, "").slice(0, 30); store.set("t_slots", this.texts); });
+    if (inR(R(250, 560, 230, 50), p)) this.beginInvites();
+  }
+  draw() {
+    text("TOURNAMENT", 64, W / 2, 40, TEXT, {center: true});
+    const setup = this.phase === "setup", v = setup ? menuState.variant : this.v, tm = setup ? this.teams() : this.tm;
+    const rule = is4(v) ? (tm ? "winning pair advances" : "top score advances") : "draws are replayed";
+    text("Game: " + VARIANT_LABEL[v] + (tm ? " - Teams 2v2" : "") + "  (bots Elo " + (setup ? menuState.elo : this.elo) + "; " + rule + ") - set in the main menu", 20, 80, 88, MUTED);
+    const n = this.nPlayers();
+    text("Rounds", 26, 80, 136, TEXT);
+    for (let k = 0; k < 4; k++) button(R(200 + k * 70, 128, 60, 36), String(k + 1), this.rounds === k + 1, setup && k + 1 <= this.maxRounds());
+    button(R(520, 128, 190, 36), this.mePlaying ? "I'm playing" : "Just organizing", this.mePlaying, setup);
+    button(R(730, 128, 170, 36), "Shuffle", false, setup);
+    const k = tLayout(v, tm)[0];
+    text(n + " players: a browser's code or a Python player's IP address - empty = a bot (or a seat others can join). Same color = same first match" + (tm ? " (pairs = teams)" : "") + ".", 17, 80, 186, MUTED);
+    for (let i = 0; i < n; i++) {
+      const r = this.slotRect(i), tint = PLAYER_COLORS[Math.floor(i / k) % 4], inv = this.invites[i];
+      rrect(r, "rgb(24,22,20)", 6);
+      const edge = inv ? (inv.state === "accepted" ? ACCENT : ["failed", "declined"].includes(inv.state) ? ERR : MUTED) : inR(r, mousePos()) && setup ? "rgb(110,106,100)" : rgb(tint.map(c => c >> 1));
+      rrect(r, edge, 6, 2);
+      ctx.fillStyle = rgb(tint); ctx.fillRect(r.x - 6, r.y + 4, 3, r.h - 8);
+      if (this.mePlaying && i === 0) { text("You (" + this.me.name.slice(0, 12) + ")", 20, r.x + 8, r.y + 9, ACCENT); continue; }
+      const shown = inv ? inv.note : this.texts[i];
+      if (shown) text(shown.slice(-24), 20, r.x + 8, r.y + 9, inv ? edge : TEXT);
+      else text((i + 1) + ": " + (this.phase === "inviting" ? "open seat" : "bot"), 20, r.x + 8, r.y + 9, "rgb(100,96,90)");
+    }
+    if (setup) button(R(250, 560, 230, 50), "Send invites & start");
+    else { if (!this.pending()) button(R(500, 560, 250, 50), "Start (bots fill gaps)"); button(R(770, 560, 130, 50), "Cancel"); }
+    if (this.status) for (const [j, l] of wrap(this.status, 21, 860).slice(0, 2).entries()) text(l, 21, W / 2, 626 + j * 22, this.statusColor, {center: true});
+    button(R(80, 680, 200, 50), "Back");
+  }
+}
+
+class TClient {                                       // a player in someone else's tournament
+  constructor(conn, invite) {
+    this.conn = conn; this.slot = parseInt(invite.slot, 10) || 0; this.hostName = String(invite.name || conn.addr).slice(0, 16);
+    this.state = null; this.routes = new Map(); this.pendingSpec = null; this.ended = null; this.nextAt = null; this.records = {}; this.wanted = {};
+    this.chat = new TChat(m => this.conn.send({type: "t_chat", text: m}));
+  }
+  watch(mid) { if (!this.ended) this.conn.send({type: "t_watch", match: mid}); }
+  recordAction(mid, action) {
+    if (this.records[mid]) tournamentRecord(this.records[mid], action);
+    else if (!this.ended) { this.wanted[mid] = action; this.conn.send({type: "t_record", match: mid}); }
+  }
+  leave() {
+    dropParked(); this.conn.close();
+    if (screen && screen.backTo === "tournament" && screen.net) { screen.dead = true; screen.close(); }
+    app.tclient = null; setScreen(new Menu());
+  }
+  pump() {
+    for (let msg = this.conn.get(); msg; msg = this.conn.get()) {
+      if (routeChannelMsg(this.routes, msg)) continue;
+      const t = msg.type;
+      if (t === "t_state" && msg.state && typeof msg.state === "object") { this.state = msg.state; const nx = this.state.next_in; this.nextAt = typeof nx === "number" ? performance.now() + nx * 1000 : null; }
+      else if (t === "t_match") {
+        const vp = new VirtualPeer(this.conn, msg.c); this.routes.set(msg.c, vp); this.pendingSpec = null;
+        try { switchGame(buildClientGame(msg, vp)); } catch (e) { console.error(e); vp.close(); }
+      } else if (t === "t_watching") { const vp = new VirtualPeer(this.conn, msg.c); this.routes.set(msg.c, vp); this.pendingSpec = vp; }
+      else if (t === "t_chat") this.chat.receive(msg.who, msg.text, screen === app.tview);
+      else if (t === "t_record" && msg.record && typeof msg.record === "object") { const mid = msg.match; this.records[mid] = msg.record; if (this.wanted[mid]) { tournamentRecord(msg.record, this.wanted[mid]); delete this.wanted[mid]; } }
+      else if (t === "t_end") this.ended = String(msg.reason || "The tournament ended").slice(0, 80);
+      else if (t === "_closed") { if (!this.ended) this.ended = "Lost the connection to the organizer"; for (const vp of this.routes.values()) vp.feed({type: "_closed"}); }
+    }
+    const vp = this.pendingSpec;
+    if (vp && vp.q.length) {
+      const msg = vp.get(); this.pendingSpec = null;
+      if (msg.type === "spec_start") { const g = makeSpectator(msg, vp); if (g) { g.backTo = "tournament"; switchGame(g); return; } }
+      vp.close();
+    }
+  }
+}
+
+class TView {                                         // the bracket screen (organizer and players)
+  constructor() { this.menuLike = true; this.selected = null; }
+  back() { setScreen(new Menu()); }
+  source() {
+    if (app.td && app.td.phase !== "setup") return [app.td.state(), app.td.me.slot, true];
+    if (app.tclient) return [app.tclient.state, app.tclient.slot, false];
+    return [null, null, false];
+  }
+  countdown() {
+    let n, rnd, rounds;
+    if (app.td && app.td.phase === "running") { n = app.td.nextIn(); rnd = app.td.curRound + 1; rounds = app.td.rounds; }
+    else if (app.tclient && app.tclient.nextAt && app.tclient.state && !app.tclient.ended) { n = (app.tclient.nextAt - performance.now()) / 1000; rnd = app.tclient.state.next_round || 0; rounds = app.tclient.state.rounds || 0; }
+    else return null;
+    if (n === null || n <= 0) return null;
+    return (rnd === rounds - 1 ? "Final" : "Round " + (rnd + 1)) + " starts in " + (Math.floor(n) + 1);
+  }
+  chat() { if (app.td && app.td.phase !== "setup") return app.td.chat; return app.tclient ? app.tclient.chat : null; }
+  boxes(st) {
+    const sizes = tRoundSizes(st.variant, st.teams, st.rounds), k = tLayout(st.variant, st.teams)[0], colw = Math.floor(700 / st.rounds), out = [];
+    sizes.forEach((size, r) => {
+      const count = size / k, ms = st.matches.filter(m => m.round === r), span = (670 - 150) / count;
+      const rh = Math.min(18, Math.floor((span - 24) / k)), h = rh * k + 8 + Math.max(12, rh - 2);
+      for (let i = 0; i < count; i++) out.push([ms[i] || null, R(40 + r * colw + 6, Math.floor(150 + span * i + (span - h) / 2), colw - 24, h), rh]);
+    });
+    return out;
+  }
+  myStatus(st, me) {
+    if (!st) return "Waiting for the organizer...";
+    if (st.champions) return me !== null && st.champions.includes(me) ? "You won the tournament!" : "Champion: " + st.champions.map(s => st.names[s]).join(" & ");
+    if (st.phase === "waiting") return "Waiting for the organizer to start...";
+    if (me === null || me === undefined) return "Organizing - click a LIVE match to watch it";
+    const mine = st.matches.filter(m => m.slots.includes(me));
+    if (mine.length && mine[mine.length - 1].status === "live") return app.parked ? "Your match is still going - press Return to match" : "Your match is being played";
+    if (mine.length && !mine[mine.length - 1].winners.includes(me)) return "You're out - click a LIVE match to watch";
+    return "You advance! Waiting for the next round - click a LIVE match to watch";
+  }
+  key(e) { const ch = this.chat(); return ch ? ch.chatKey(e) : false; }
+  click(p) {
+    const ch = this.chat();
+    if (ch && ch.chatClick(p)) return;
+    const [st, , director] = this.source();
+    if (inR(R(80, 690, 200, 46), p)) return this.back();
+    if (inR(R(550, 690, 190, 46), p) && app.parked) return returnToMatch();
+    if (inR(R(300, 690, 230, 46), p)) {
+      if (director) { dropParked(); app.td.shutdown(); app.td = null; } else if (app.tclient) app.tclient.leave();
+      setScreen(new Menu()); return;
+    }
+    if (!st || (app.parked && !app.parked.result)) return;
+    const src = director ? app.td : app.tclient;
+    if (this.selected !== null && src) {
+      if (inR(R(550, 690, 92, 46), p)) return src.recordAction(this.selected, "replay");
+      if (inR(R(648, 690, 92, 46), p)) return src.recordAction(this.selected, "save");
+    }
+    for (const [m, rect] of this.boxes(st)) {
+      if (m && m.status === "done" && inR(rect, p)) { this.selected = this.selected === m.id ? null : m.id; return; }
+      if (m && m.status === "live" && inR(rect, p)) { if (director) app.td.watch(app.td.me, m.id); else app.tclient.watch(m.id); return; }
+    }
+  }
+  draw() {
+    const [st, me, director] = this.source();
+    text("TOURNAMENT" + (st ? " - " + VARIANT_LABEL[st.variant] + (st.teams ? " 2v2" : "") : ""), 46, 390, 40, TEXT, {center: true});
+    const ended = app.tclient && !director ? app.tclient.ended : null, cd = ended ? null : this.countdown();
+    text(ended || cd || this.myStatus(st, me), 24, 390, 84, ended ? ERR : cd ? TEXT : ACCENT, {center: true});
+    if (st) {
+      const colw = Math.floor(700 / st.rounds);
+      for (let r = 0; r < st.rounds; r++) text(r === st.rounds - 1 ? "Final" : r === st.rounds - 2 ? "Semifinals" : "Round " + (r + 1), 22, 40 + r * colw + colw / 2 - 9, 122, MUTED, {center: true});
+      const mp = mousePos(), boxes = this.boxes(st), [k, adv] = tLayout(st.variant, st.teams), feed = k / adv;
+      const sizes = tRoundSizes(st.variant, st.teams, st.rounds), starts = sizes.map((_, r) => sizes.slice(0, r).reduce((a, sz) => a + sz / k, 0));
+      for (let r = 0; r < sizes.length - 1; r++) for (let i = 0; i < sizes[r] / k; i++) {
+        const a = boxes[starts[r] + i][1], b = boxes[starts[r + 1] + Math.floor(i / feed)][1], xm = (a.x + a.w + b.x) / 2;
+        ctx.beginPath(); ctx.moveTo(a.x + a.w, a.y + a.h / 2); ctx.lineTo(xm, a.y + a.h / 2); ctx.lineTo(xm, b.y + b.h / 2); ctx.lineTo(b.x, b.y + b.h / 2);
+        ctx.lineWidth = 2; ctx.strokeStyle = "rgb(78,74,70)"; ctx.stroke();
+      }
+      for (const [m, rect, rh] of boxes) {
+        const live = m && m.status === "live", hover = m && (m.status === "live" || m.status === "done") && inR(rect, mp) && !(app.parked && !app.parked.result);
+        rrect(rect, hover ? "rgb(44,42,39)" : "rgb(28,26,24)", 6); rrect(rect, live ? ACCENT : "rgb(68,64,60)", 6, 2);
+        if (!m) { text("TBD", Math.max(14, rh), rect.x + 8, rect.y + 4, "rgb(100,96,90)"); continue; }
+        m.slots.forEach((slot, j) => {
+          let nm = String(st.names[slot]).slice(0, 18); if (slot === me) nm = "> " + nm;
+          text(nm, Math.max(14, rh), rect.x + 8, rect.y + 4 + j * rh, m.winners.includes(slot) ? ACCENT : m.status === "done" ? MUTED : TEXT);
+        });
+        if (st.teams && m.slots.length === 4) line(rect.x + 6, rect.y + 3 + 2 * rh, rect.x + rect.w - 6, rect.y + 3 + 2 * rh, "rgb(68,64,60)", 1);
+        const note = m.status === "done" ? (hover && this.selected !== m.id ? "Click to select" : m.note) : (hover ? "LIVE - click to watch" : m.note);
+        if (m.status === "done" && this.selected === m.id) rrect(rect, "rgb(240,200,80)", 6, 3);
+        if (note) text(note.slice(0, Math.floor(rect.w / 6.5)), Math.max(12, rh - 3), rect.x + 8, rect.y + 5 + m.slots.length * rh, live ? ACCENT : MUTED);
+        if (live) text("LIVE", Math.max(13, rh - 2), rect.x + rect.w - 6, rect.y + 4, ACCENT, {right: true});
+      }
+    }
+    if (this.chat()) this.chat().drawPanel();
+    button(R(80, 690, 200, 46), "Menu");
+    if (app.parked) button(R(550, 690, 190, 46), "Return to match", !app.parked.result);
+    else if (this.selected !== null && st && st.matches.some(m => m.id === this.selected)) { button(R(550, 690, 92, 46), "Replay"); button(R(648, 690, 92, 46), "Save"); }
+    button(R(300, 690, 230, 46), !(st && st.champions) ? (director ? "End tournament" : "Leave tournament") : "Close tournament");
+  }
+}
+function openTournament() {
+  if (app.tclient || (app.td && app.td.phase !== "setup" && app.td.phase !== "inviting")) { setScreen(app.tview); return; }
+  if (!app.td) app.td = new TDirector();
+  setScreen(app.td);
+}
+
+// ---- per frame ----------------------------------------------------------------------------------------------
+app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView();
+function netTick() {
+  app.lobby.pump(); app.inbox.pump();
+  if (app.td) app.td.pump();
+  if (app.tclient) app.tclient.pump();
+  if (app.parked) {
+    app.parked.update();
+    if (app.parked && app.parked.nextGame) { const old = app.parked; app.parked = old.nextGame; if (app.parked.adoptSpectators) app.parked.adoptSpectators(old); }
+  }
+}
+function netAfter() {
+  if (screen && screen.nextGame) { const old = screen, g = old.nextGame; old.nextGame = null; screen = g; if (g.adoptSpectators && !g.spectator) g.adoptSpectators(old); }
+}
+function netOverlay() {
+  const n = app.inbox.ready().length;
+  if (app.inbox.unseen && n && screen !== app.inbox) text(n + " new challenge" + (n > 1 ? "s" : "") + " - open Challenges from the menu", 18, 22, 3, ACCENT);
+  const tch = app.td && app.td.phase !== "setup" ? app.td.chat : app.tclient ? app.tclient.chat : null;
+  if (tch && tch.away && screen !== app.tview && !screen.menuLike) text("Tournament chat: " + tch.away + " new", 18, 22, 3, ACCENT);
+  if (screen && !screen.menuLike && screen.backTo === "tournament" && (screen.result || screen.spectator)) {
+    const cd = app.tview.countdown();
+    if (cd) { rrect(R(20 + BOARD_PX / 2 - 170, 52, 340, 40), "rgba(20,20,20,0.88)", 10); text(cd, 28, 20 + BOARD_PX / 2, 72, TEXT, {center: true}); }
+  }
+}
+if (settings.online && Online.supported()) setTimeout(() => Online.start(), 500);
+setInterval(() => {                                   // a hidden tab gets no animation frames: keep the games running
+  if (!document.hidden) return;
+  try { netTick(); if (screen.update) screen.update(); netAfter(); } catch (e) { console.error(e); }
+}, 250);
 
 // ---------------------------------------------------------------------------------------------------------------
 // Main loop
@@ -2188,11 +3814,14 @@ setScreen(new Menu());
 function frame() {
   if (window.__pgcStop) return;
   try {
+    netTick();
     if (screen.update) screen.update();
+    netAfter();
     ctx.setTransform(scale * (window.devicePixelRatio || 1), 0, 0, scale * (window.devicePixelRatio || 1), 0, 0);
     ctx.fillStyle = BG; ctx.fillRect(0, 0, WIN_W, H);
     if (screen.menuLike) { ctx.save(); ctx.translate(VIEW_DX, 0); screen.draw(); ctx.restore(); }
-    else { screen.draw(); text("F = fullscreen", 18, WIN_W - 12, 742, MUTED, {right: true}); }
+    else { screen.draw(); text(screen.chatInit && !screen.chatReadonly ? (touchInput ? "F = fullscreen" : "Enter = chat    F = fullscreen") : "F = fullscreen", 18, WIN_W - 12, 742, MUTED, {right: true}); }
+    netOverlay();
     if (toastMsg && performance.now() < toastMsg[1]) {
       setFont(26); const w = ctx.measureText(toastMsg[0]).width + 32, cx = screen.menuLike ? WIN_W / 2 : 20 + BOARD_PX / 2;
       rrect(R(cx - w / 2, 8, w, 36), "rgb(24,22,20)", 10); rrect(R(cx - w / 2, 8, w, 36), ACCENT, 10, 2); text(toastMsg[0], 26, cx, 26, TEXT, {center: true});
@@ -2201,7 +3830,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__pgc = {E, toast, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+window.__pgc = {E, toast, app, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
 if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
 })();
 
