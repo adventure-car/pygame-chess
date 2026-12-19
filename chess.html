@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 2;
+var PGC_VERSION = 3;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -2210,7 +2210,8 @@ const NET_PROTO = 5, NET_PORT = 5555, CHAT_MAX = 150, NAME_MAX = 16, PING_EVERY 
 const LAN_VARIANTS = new Set(["normal", "blitz", "military", "army", "fullarmy"]), LAN4_VARIANTS = new Set(["4p", "4pmil", "4parmy", "4pfull"]);
 const ME_COLOR = [130, 200, 110], OPP_COLOR = [120, 170, 235], C_MUTED = [160, 155, 148], C_TEXT = [235, 232, 226];
 const SIGNAL_URL = window.__pgcSignal || "wss://0.peerjs.com:443/peerjs";
-const ICE = window.__pgcIce || [{urls: "stun:stun.l.google.com:19302"}, {urls: "stun:stun1.l.google.com:19302"}];
+const ICE = window.__pgcIce || [{urls: "stun:stun.l.google.com:19302"}, {urls: "stun:stun1.l.google.com:19302"}, {urls: "stun:stun.cloudflare.com:3478"}];
+const DIRECT_WAIT = window.__pgcDirectWait || 7000;   // ms to try a direct (WebRTC) link before falling back to the relay
 const CODE_RE = /^[a-z0-9]{3}-[a-z0-9]{3}$/;
 const PLAYER_NAMES = E.PLAYER_NAMES;
 const cleanChat = t => String(t == null ? "" : t).replace(/[\u0000-\u001f\u007f]/g, "").slice(0, CHAT_MAX).trim();
@@ -2279,14 +2280,15 @@ const Online = {
     this.state = "connecting";
     let ws;
     try { ws = new WebSocket(SIGNAL_URL + "?key=peerjs&id=pgc-" + this.code() + "&token=" + settings.online_token + "&version=1.5.4"); }
-    catch (e) { this.state = "error"; this.error = "Couldn't reach the connection service"; return; }
+    catch (e) { this.state = "error"; this.error = "Codes unavailable: can't reach the PeerJS relay (IP addresses still work)"; return; }
     this.ws = ws;
     ws.onmessage = e => this.onSignal(e.data);
     ws.onclose = () => {
       if (this.ws === ws) this.ws = null;
       clearInterval(this.hb);
       if (this.state === "off") return;
-      this.state = "error"; this.error = this.error || "Can't reach the connection service - retrying...";
+      for (const en of [...this.entries.values()]) if (en.relayed) { this.entries.delete(en.cid); en.conn._closed(); }
+      this.state = "error"; this.error = this.error || "Codes unavailable: can't reach the PeerJS relay - retrying (IP addresses still work)";
       this.waiters.splice(0).forEach(f => f(false));
       if (settings.online) setTimeout(() => { if (settings.online && !this.ws) this.start(); }, Math.min(30000, 3000 * ++this.retry));
     };
@@ -2313,17 +2315,19 @@ const Online = {
     }
     else if (m.type === "ERROR") this.error = String((p && p.msg) || "Connection service error").slice(0, 80);
     else if (m.type === "OFFER" && p.cid && p.sdp) this.onOffer(src, p);
-    else if (m.type === "ANSWER" && p.cid) { const en = this.entries.get(p.cid); if (en) { en.answered = true; en.pc.setRemoteDescription({type: "answer", sdp: p.sdp}).then(() => this.flush(en)).catch(() => {}); } }
-    else if (m.type === "CANDIDATE" && p.cid) { const en = this.entries.get(p.cid); if (en && p.c) { if (en.remoteSet) en.pc.addIceCandidate(p.c).catch(() => {}); else en.pending.push(p.c); } }
+    else if (m.type === "ANSWER" && p.cid) { const en = this.entries.get(p.cid); if (en && en.pc) { en.answered = true; en.pc.setRemoteDescription({type: "answer", sdp: p.sdp}).then(() => this.flush(en)).catch(() => {}); } }
+    else if (m.type === "CANDIDATE" && p.cid && p.r) this.onRelay(src, p);
+    else if (m.type === "CANDIDATE" && p.cid) { const en = this.entries.get(p.cid); if (en && en.pc && p.c) { if (en.remoteSet) en.pc.addIceCandidate(p.c).catch(() => {}); else en.pending.push(p.c); } }
     else if (m.type === "EXPIRE") { for (const en of this.entries.values()) if (en.remote === src && en.expired) en.expired(); }
   },
   makePc(cid, remote) {
-    const pc = new RTCPeerConnection({iceServers: ICE});
+    const pc = new RTCPeerConnection(window.__pgcBlockDirect ? {iceServers: [], iceTransportPolicy: "relay"} : {iceServers: window.__pgcForceRelay ? [] : ICE});
     const en = {pc, cid, remote, pending: [], remoteSet: false, conn: new Conn(remote), fail: null, expired: null};
     this.entries.set(cid, en);
     pc.onicecandidate = e => { if (e.candidate) this.signal("CANDIDATE", remote, {cid, c: e.candidate.toJSON()}); };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") { this.entries.delete(cid); en.conn._closed(); if (en.fail) en.fail(); }
+      if (en.relayed || en.pc !== pc) return;
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") { if (en.fail) { en.fail(); return; } this.entries.delete(cid); en.conn._closed(); }
     };
     return en;
   },
@@ -2331,36 +2335,70 @@ const Online = {
     const c = en.conn;
     c._send = t => dc.send(t);
     c._close = () => { try { dc.close(); } catch (e) {} try { en.pc.close(); } catch (e) {} this.entries.delete(en.cid); };
-    dc.onmessage = e => c._rx(e.data);
-    dc.onclose = () => { c._closed(); this.entries.delete(en.cid); try { en.pc.close(); } catch (e) {} };
+    dc.onmessage = e => { if (!en.relayed) c._rx(e.data); };
+    dc.onclose = () => { if (en.relayed) return; c._closed(); this.entries.delete(en.cid); try { en.pc.close(); } catch (e) {} };
   },
   flush(en) { en.remoteSet = true; for (const c of en.pending.splice(0)) en.pc.addIceCandidate(c).catch(() => {}); },
+  // ---- relay fallback: when the two networks block a direct link, messages go through the relay instead ----
+  toRelay(en) {
+    en.relayed = true; en.fail = null;
+    if (en.pc) { const pc = en.pc; en.pc = null; pc.onconnectionstatechange = null; try { pc.close(); } catch (e) {} }
+    const c = en.conn;
+    c._send = t => { if (!this.ws || this.ws.readyState !== 1) throw new Error("relay down"); this.signal("CANDIDATE", en.remote, {cid: en.cid, r: "d", t}); };
+    c._close = () => { this.signal("CANDIDATE", en.remote, {cid: en.cid, r: "x"}); this.entries.delete(en.cid); };
+  },
+  onRelay(src, p) {
+    let en = this.entries.get(p.cid);
+    if (en && en.remote !== src) return;
+    if (p.r === "req") {                                  // the caller's direct link failed: carry on through the relay
+      if (en && en.opened) return;
+      if (!en) { if (this.entries.size > 40) return; en = {pc: null, cid: p.cid, remote: src, pending: [], remoteSet: false, conn: new Conn(src), fail: null, expired: null}; this.entries.set(p.cid, en); }
+      this.toRelay(en); en.opened = true;
+      this.signal("CANDIDATE", src, {cid: p.cid, r: "ok"});
+      en.conn.startKeepalive(); this.incoming.push(en.conn);
+    } else if (!en) return;
+    else if (p.r === "ok") { if (en.relayWait) en.relayWait(); }
+    else if (p.r === "d" && en.relayed) en.conn._rx(String(p.t));
+    else if (p.r === "x") { this.entries.delete(en.cid); en.conn._closed(); }
+  },
   dial(code) {
     return new Promise(async (resolve, reject) => {
       if (code === this.code()) { reject("That's your own code"); return; }
       if (!this.supported()) { reject("This browser can't make direct connections (no WebRTC)"); return; }
-      if (!await this.ready()) { reject(this.error || "Can't reach the connection service"); return; }
+      if (!await this.ready()) { reject(this.error || "Codes unavailable: can't reach the PeerJS relay (IP addresses still work)"); return; }
       const cid = randomId(), en = this.makePc(cid, code), dc = en.pc.createDataChannel("pgc", {ordered: true});
       this.wire(en, dc);
-      let done = false;
-      const fail = why => { if (done) return; done = true; clearTimeout(timer); en.conn.close(); reject(why); };
-      en.fail = () => fail("Couldn't connect directly (one of the networks blocks it - try a different network)");
+      let done = false, relaying = false;
+      const finish = () => { done = true; clearTimeout(timer); clearTimeout(timer2); en.fail = en.expired = en.relayWait = null; en.opened = true; en.conn.startKeepalive(); resolve(en.conn); };
+      const fail = why => { if (done) return; done = true; clearTimeout(timer); clearTimeout(timer2); en.conn.close(); reject(why); };
+      const relay = () => {                              // the direct link didn't open: ask to carry on through the relay
+        if (done || relaying) return;
+        relaying = true; clearTimeout(timer);
+        this.toRelay(en);
+        en.relayWait = () => { if (!done) finish(); };
+        this.signal("CANDIDATE", code, {cid, r: "req"});
+        timer2 = setTimeout(() => fail("Nobody is online with code " + code), 9000);
+      };
+      en.fail = relay;
       en.expired = () => fail("Nobody is online with code " + code);
-      const timer = setTimeout(() => fail(en.answered ? "Couldn't connect directly (one of the networks blocks it - try a different network)" : "Nobody is online with code " + code), 15000);
-      dc.onopen = () => { if (done) return; done = true; clearTimeout(timer); en.fail = en.expired = null; en.conn.startKeepalive(); resolve(en.conn); };
-      try { const offer = await en.pc.createOffer(); await en.pc.setLocalDescription(offer); this.signal("OFFER", code, {cid, sdp: offer.sdp, type: "data"}); }
-      catch (e) { fail("Couldn't start a connection"); }
+      let timer2 = null;
+      const timer = setTimeout(relay, window.__pgcForceRelay ? 0 : DIRECT_WAIT);
+      dc.onopen = () => { if (done || relaying) return; finish(); };
+      try { const offer = await en.pc.createOffer(); await en.pc.setLocalDescription(offer); if (!relaying) this.signal("OFFER", code, {cid, sdp: offer.sdp, type: "data"}); }
+      catch (e) { relay(); }
     });
   },
   onOffer(remote, p) {
     if (this.entries.has(p.cid) || this.entries.size > 40) return;
     const en = this.makePc(p.cid, remote);
     let opened = false;
-    const open = dc => { if (opened) return; opened = true; en.conn.startKeepalive(); this.incoming.push(en.conn); };
-    en.pc.ondatachannel = e => { const dc = e.channel; this.wire(en, dc); if (dc.readyState === "open") open(dc); else dc.onopen = () => open(dc); };
-    setTimeout(() => { if (!opened) en.conn.close(); }, 20000);
-    en.pc.setRemoteDescription({type: "offer", sdp: p.sdp}).then(() => { this.flush(en); return en.pc.createAnswer(); })
-      .then(a => en.pc.setLocalDescription(a).then(() => this.signal("ANSWER", remote, {cid: p.cid, sdp: a.sdp, type: "data"}))).catch(() => en.conn.close());
+    const open = dc => { if (opened || en.relayed) return; opened = true; en.opened = true; en.conn.startKeepalive(); this.incoming.push(en.conn); };
+    en.pc.ondatachannel = e => { if (en.relayed) return; const dc = e.channel; this.wire(en, dc); if (dc.readyState === "open") open(dc); else dc.onopen = () => open(dc); };
+    setTimeout(() => { if (!opened && !en.relayed) en.conn.close(); }, 20000);
+    const pc = en.pc;
+    pc.setRemoteDescription({type: "offer", sdp: p.sdp}).then(() => { if (en.pc === pc) this.flush(en); return pc.createAnswer(); })
+      .then(a => pc.setLocalDescription(a).then(() => { if (en.pc === pc) this.signal("ANSWER", remote, {cid: p.cid, sdp: a.sdp, type: "data"}); }))
+      .catch(() => { if (en.pc === pc && !en.relayed) { this.entries.delete(en.cid); en.conn._closed(); } });
   },
 };
 
@@ -3121,9 +3159,11 @@ function onlineHeader(x, y) {
   const st = Online.state;
   const msg = st === "on" ? "Your code:  " + Online.code() + "   - browsers can challenge you with it" :
               st === "connecting" ? "Going online..." : st === "error" ? Online.error : "Receiving challenges is off";
-  text(msg, 28, x, y, st === "on" ? ACCENT : st === "error" ? ERR : MUTED);
+  const err = st === "error", head = err ? Online.error.split(" (")[0].split(" - ")[0] : msg;
+  text(head, 28, x, y, st === "on" ? ACCENT : err ? ERR : MUTED);
   button(R(670, 92, 250, 40), "Receive challenges: " + (st === "off" ? "OFF" : "ON"), st === "on");
-  text("Python players can't reach browsers, so you connect to them: type their IP address. Codes work across networks.", 18, x, y + 34, MUTED);
+  text(err ? "Retrying on its own. Playing Python players by IP address still works - only browser codes need the relay." :
+       "Python players can't reach browsers, so you connect to them: type their IP address. Codes work across networks.", 18, x, y + 34, err ? TEXT : MUTED);
 }
 
 // ---- incoming connections: challenges, spectators, tournament invites -------------------------------------------
