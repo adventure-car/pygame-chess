@@ -1,0 +1,2210 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Pygame Chess</title>
+<style>
+  html, body { margin: 0; height: 100%; background: rgb(36,34,32); overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: "Segoe UI", system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
+  #prompt { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,0.55); }
+  #prompt .box { background: rgb(24,22,20); border: 2px solid rgb(110,170,90); border-radius: 12px; padding: 20px 24px; width: min(440px, 86vw); color: rgb(235,232,226); }
+  #prompt-title { font-size: 20px; font-weight: 600; margin-bottom: 12px; }
+  #prompt input { width: 100%; box-sizing: border-box; font-size: 18px; padding: 8px 10px; border-radius: 8px; border: 1px solid rgb(110,170,90); background: rgb(50,47,44); color: rgb(235,232,226); }
+  #prompt .row { display: flex; gap: 10px; justify-content: flex-end; margin-top: 14px; }
+  #prompt button { font-size: 16px; padding: 8px 18px; border-radius: 8px; border: 0; background: rgb(68,64,60); color: rgb(235,232,226); cursor: pointer; }
+  #prompt button.ok { background: rgb(110,170,90); }
+</style>
+<script>
+// Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
+// browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
+var PGC_VERSION = 1;
+window.PGC_VERSION = PGC_VERSION;
+window.__pgcSkipApp = false;
+(function () {
+  var RAW = "https://raw.githubusercontent.com/adventure-car/pygame-chess/main/chess.html";
+  function verOf(t) { var m = /var PGC_VERSION = (\d+);/.exec(t || ""); return m ? +m[1] : 0; }
+  function looksWhole(t) { return t && t.indexOf("// ENGINE-END") > 0 && /<\/html>\s*$/i.test(t); }
+  var cached = null;
+  try { cached = localStorage.getItem("pgc_html"); } catch (e) {}
+  if (cached && verOf(cached) > PGC_VERSION && looksWhole(cached) && !window.__pgcSwapped) {
+    // a newer version was downloaded earlier: run that one instead of this file
+    window.__pgcSkipApp = true; window.__pgcSwapped = true;
+    window.addEventListener("load", function () { document.open(); document.write(cached); document.close(); });
+    return;
+  }
+  if (cached && verOf(cached) <= PGC_VERSION && !window.__pgcSwapped) { try { localStorage.removeItem("pgc_html"); } catch (e) {} }
+  function check() {
+    if (!window.fetch) return;
+    fetch(RAW + "?t=" + Date.now(), {cache: "no-store"}).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) {
+      if (!looksWhole(t) || verOf(t) <= PGC_VERSION) return;
+      var ok = false;
+      try { localStorage.setItem("pgc_html", t); ok = localStorage.getItem("pgc_html") === t; } catch (e) {}
+      var app = window.__pgc;
+      if (!ok) { if (app) app.toast("A new version is on GitHub - download chess.html again to get it", 8); return; }
+      var n = 0; try { n = +(sessionStorage.getItem("pgc_reloads") || 0); } catch (e) {}
+      var onMenu = app && app.screen instanceof app.Menu;
+      if (onMenu && n < 2) { try { sessionStorage.setItem("pgc_reloads", n + 1); } catch (e) {} location.reload(); }
+      else if (app) app.toast("Update " + verOf(t) + " downloaded - refresh the page to use it", 8);
+    }).catch(function () {});
+  }
+  var started = false;
+  function go() { if (!started) { started = true; setTimeout(check, 300); } }
+  if (document.readyState === "complete") go();
+  else { window.addEventListener("load", go); document.addEventListener("DOMContentLoaded", go); setTimeout(go, 3000); }
+})();
+
+</script>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="prompt"><div class="box"><div id="prompt-title"></div><input id="prompt-input" maxlength="60" autocomplete="off">
+  <div class="row"><button id="prompt-cancel">Cancel</button><button id="prompt-ok" class="ok">OK</button></div></div></div>
+<script type="text/plain" id="engine-src">
+// ENGINE-START  (a line-for-line port of the rules, search, bots and review from chess.py)
+"use strict";
+const PAWN = 1, KNIGHT = 2, BISHOP = 3, ROOK = 4, QUEEN = 5, KING = 6;
+const LETTER = {1: "", 2: "N", 3: "B", 4: "R", 5: "Q", 6: "K"};
+const GLYPH = {6: "\u265a", 5: "\u265b", 4: "\u265c", 3: "\u265d", 2: "\u265e", 1: "\u265f"};
+const VALS = [0, 100, 320, 330, 500, 900, 0];
+const ARMY_VALS = [0, 110, 550, 1100, 800, 1000, 0];
+const INF = 10000000, MATE = 1000000;
+const KN_D = [[1, 2], [2, 1], [-1, 2], [-2, 1], [1, -2], [2, -1], [-1, -2], [-2, -1]];
+const ORTH = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const DIAG = [[1, 1], [1, -1], [-1, 1], [-1, -1]];
+const KG_D = ORTH.concat(DIAG);
+const CASTLE_RM = {0: "Q", 7: "K", 56: "q", 63: "k", 4: "KQ", 60: "kq"};
+const LEVELS = {100: [1, 350, 0.55, 0.5], 300: [1, 250, 0.25, 0.5], 500: [1, 150, 0.10, 0.5], 700: [2, 130, 0.04, 1.0],
+                900: [2, 80, 0.00, 1.5], 1100: [2, 40, 0.00, 2.0], 1300: [3, 20, 0.00, 2.5], 1500: [5, 0, 0.00, 3.0]};
+const LEVELS4 = {100: [10, 0.6], 300: [7, 0.3], 500: [5, 0.1], 700: [3.5, 0.03], 900: [2.5, 0], 1100: [1.6, 0],
+                 1300: [1.0, 0], 1500: [0.5, 0]};
+const ELOS = [100, 300, 500, 700, 900, 1100, 1300, 1500];
+const PROMO_KIND = {4: QUEEN, 6: ROOK, 7: BISHOP, 8: KNIGHT};
+const PROMO4 = {1: QUEEN, 4: ROOK, 6: BISHOP, 7: KNIGHT};
+const ARTILLERY_COOLDOWN = 3;
+const JET_HITS_OWN = false;
+const ARMY_UNITS = {1: ["Soldier", "SOL", "shoots piece ahead"], 2: ["Helicopter", "HEL", "2 jumps per turn"],
+                    3: ["Artillery", "ART", "shoots any piece, CD 3"], 4: ["Tank", "TNK", "rolls over enemies"],
+                    5: ["Fighter Jet", "JET", "blast radius 1"], 6: ["Commander", "CMD", ""]};
+const PIECE_NAME = {1: "pawn", 2: "knight", 3: "bishop", 4: "rook", 5: "queen", 6: "king"};
+const PLAYER_NAMES = ["Red", "Blue", "Yellow", "Green"];
+const FDIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+const SIDE = [[0, 1], [-1, 0], [0, -1], [1, 0]];
+const POINTS = {1: 1, 2: 3, 3: 5, 4: 5, 5: 9, 6: 0};
+const SAFE_V = {1: 1, 2: 3, 3: 3.2, 4: 5, 5: 9, 6: 0};
+let NOCAP_LIMIT = 160;
+
+const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()) / 1000;
+const floorDiv = (a, b) => Math.floor(a / b);
+function gauss(sigma) {                     // random.gauss(0, sigma)
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return sigma * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+function choice(a) { return a[Math.floor(Math.random() * a.length)]; }
+function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function rollPath(f, t, width) {
+  const fr = floorDiv(f, width), fc = f % width, tr = floorDiv(t, width), tc = t % width;
+  const step = Math.sign(tr - fr) * width + Math.sign(tc - fc);
+  const out = [];
+  for (let s = f + step; s !== t; s += step) out.push(s);
+  return out;
+}
+const sameMove = (a, b) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+const hasMove = (list, m) => list.some(x => sameMove(x, m));
+function boardVariant(v) { return {military: "military", army: "army", fullarmy: "fullarmy"}[v] || "normal"; }
+function cdKey(cd) { return Object.keys(cd).map(Number).sort((a, b) => a - b).map(k => k + ":" + cd[k]).join(","); }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Two-player board (Normal / Blitz / Army layout / Military units)
+// ---------------------------------------------------------------------------------------------------------------
+class Board {
+  constructor(variant = "normal", raw = false) {
+    if (raw) return;
+    this.military = variant === "military" || variant === "fullarmy";
+    this.army = variant === "army" || variant === "fullarmy";
+    this.vals = this.army ? ARMY_VALS : VALS;
+    this.cd = {};
+    [this.rows, this.cols] = this.military ? [10, 9] : [8, 8];
+    this.sq = new Array(this.rows * this.cols).fill(0);
+    this.turn = 1; this.castle = ""; this.ep = -1; this.halfmove = 0;
+    this.kings = {1: -1, "-1": -1};
+    this.history = [];
+    const cr = (this.rows - 1) / 2, cc = (this.cols - 1) / 2;
+    this.cen = [];
+    for (let i = 0; i < this.rows * this.cols; i++)
+      this.cen.push(-Math.trunc((Math.abs(floorDiv(i, this.cols) - cr) + Math.abs(i % this.cols - cc)) * 3));
+    this._setup();
+    this.end_thr = Math.trunc(this._nonpawn() * 0.35);
+    this.history.push(this.key());
+  }
+  _setup() {
+    const cols = this.cols, rows = this.rows;
+    let layout;
+    if (this.military) {
+      layout = [[ROOK, ROOK, QUEEN, ROOK, KING, ROOK, QUEEN, ROOK, ROOK],
+                [BISHOP, KNIGHT, KNIGHT, BISHOP, KNIGHT, BISHOP, KNIGHT, KNIGHT, BISHOP],
+                new Array(cols).fill(PAWN), new Array(cols).fill(PAWN)];
+    } else {
+      layout = [[ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK], new Array(cols).fill(PAWN)];
+      this.castle = "KQkq";
+    }
+    layout.forEach((row, r) => row.forEach((k, c) => { this.sq[r * cols + c] = k; this.sq[(rows - 1 - r) * cols + c] = -k; }));
+    this.sq.forEach((p, i) => { if (Math.abs(p) === KING) this.kings[p > 0 ? 1 : -1] = i; });
+  }
+  _nonpawn() { let s = 0; for (const p of this.sq) if (p && Math.abs(p) !== PAWN && Math.abs(p) !== KING) s += this.vals[Math.abs(p)]; return s; }
+  copy() {
+    const b = new Board(null, true);
+    for (const k of ["military", "rows", "cols", "army", "vals", "cd", "turn", "castle", "ep", "halfmove", "cen", "end_thr"]) b[k] = this[k];
+    b.sq = this.sq.slice(); b.kings = {1: this.kings[1], "-1": this.kings[-1]}; b.history = [];
+    return b;
+  }
+  key() { return this.sq.join(",") + "|" + this.turn + "|" + this.castle + "|" + this.ep + "|" + cdKey(this.cd); }
+
+  attacked(s, by) {
+    const sq = this.sq, rows = this.rows, cols = this.cols;
+    const r = floorDiv(s, cols), c = s % cols;
+    const pr = r - by;
+    if (pr >= 0 && pr < rows) for (const dc of [-1, 1]) { const pc = c + dc; if (pc >= 0 && pc < cols && sq[pr * cols + pc] === by * PAWN) return true; }
+    const n = by * KNIGHT;
+    for (const [dr, dc] of KN_D) { const nr = r + dr, nc = c + dc; if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && sq[nr * cols + nc] === n) return true; }
+    const k = by * KING;
+    for (const [dr, dc] of KG_D) { const nr = r + dr, nc = c + dc; if (nr >= 0 && nr < rows && nc >= 0 && nc < cols && sq[nr * cols + nc] === k) return true; }
+    const rk = by * ROOK, bs = by * BISHOP, q = by * QUEEN;
+    let raySets;
+    if (this.army) {
+      for (const [dr, dc] of ORTH) {
+        let nr = r + dr, nc = c + dc, seen = false;
+        while (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+          const v = sq[nr * cols + nc];
+          if (v) {
+            if (v === rk || (v === q && !seen)) return true;
+            if (v * by > 0 || Math.abs(v) === KING) break;
+            seen = true;
+          }
+          nr += dr; nc += dc;
+        }
+      }
+      raySets = [[DIAG, bs]];
+    } else raySets = [[ORTH, rk], [DIAG, bs]];
+    for (const [dirs, a] of raySets) for (const [dr, dc] of dirs) {
+      let nr = r + dr, nc = c + dc;
+      while (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+        const v = sq[nr * cols + nc];
+        if (v) { if (v === a || v === q) return true; break; }
+        nr += dr; nc += dc;
+      }
+    }
+    return false;
+  }
+  in_check(color) { color = color || this.turn; return this.attacked(this.kings[color], -color); }
+
+  pseudo(color, caps_only = false) {
+    const sq = this.sq, rows = this.rows, cols = this.cols, out = [];
+    for (let i = 0; i < sq.length; i++) {
+      const p = sq[i];
+      if (p * color <= 0) continue;
+      const k = Math.abs(p), r = floorDiv(i, cols), c = i % cols;
+      if (k === PAWN) {
+        const nr = r + color;
+        const promo = (color === 1 ? nr === rows - 1 : nr === 0) ? 4 : 0;
+        const base = nr * cols;
+        for (const dc of [-1, 1]) {
+          const nc = c + dc;
+          if (nc >= 0 && nc < cols) {
+            const t = base + nc, v = sq[t];
+            if (v * color < 0) out.push([i, t, promo]);
+            else if (v === 0 && t === this.ep) out.push([i, t, 1]);
+          }
+        }
+        if (this.army) { const v = sq[base + c]; if (v * color < 0 && Math.abs(v) !== KING) out.push([i, base + c, 5]); }
+        if (!caps_only || promo) {
+          const t = base + c;
+          if (sq[t] === 0) {
+            out.push([i, t, promo]);
+            if (!this.military && r === (color === 1 ? 1 : rows - 2)) { const t2 = t + color * cols; if (sq[t2] === 0) out.push([i, t2, 0]); }
+          }
+        }
+      } else if (k === KNIGHT || k === KING) {
+        for (const [dr, dc] of (k === KNIGHT ? KN_D : KG_D)) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+            const t = nr * cols + nc, v = sq[t];
+            if (v * color < 0 || (v === 0 && !caps_only)) out.push([i, t, 0]);
+          }
+        }
+        if (k === KING && this.castle && !caps_only) this._castles(i, color, out);
+        else if (k === KNIGHT && this.army) this._heli(i, color, caps_only, out);
+      } else {
+        const dirs = k === ROOK ? ORTH : k === BISHOP ? DIAG : KG_D;
+        for (const [dr, dc] of dirs) {
+          let nr = r + dr, nc = c + dc, rolled = false;
+          while (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+            const t = nr * cols + nc, v = sq[t];
+            if (v === 0) { if (rolled || !caps_only) out.push([i, t, rolled ? 9 : 0]); }
+            else {
+              if (v * color < 0) {
+                out.push([i, t, rolled ? 9 : 0]);
+                if (this.army && k === ROOK && Math.abs(v) !== KING) { rolled = true; nr += dr; nc += dc; continue; }
+              }
+              break;
+            }
+            nr += dr; nc += dc;
+          }
+        }
+      }
+    }
+    if (this.army) {
+      let targets = null;
+      for (let i = 0; i < sq.length; i++) {
+        if (sq[i] === color * BISHOP && !this.cd[i]) {
+          if (targets === null) { targets = []; for (let t = 0; t < sq.length; t++) if (sq[t] * color < 0 && Math.abs(sq[t]) !== KING) targets.push(t); }
+          for (const t of targets) out.push([i, t, 5]);
+        }
+      }
+    }
+    return out;
+  }
+  _heli(i, color, caps_only, out) {
+    const sq = this.sq, rows = this.rows, cols = this.cols, r = floorDiv(i, cols), c = i % cols;
+    for (const [dr, dc] of KN_D) {
+      const vr = r + dr, vc = c + dc;
+      if (!(vr >= 0 && vr < rows && vc >= 0 && vc < cols)) continue;
+      const v = vr * cols + vc, pv = sq[v];
+      if (pv * color > 0 || Math.abs(pv) === KING) continue;
+      for (const [er, ec] of KN_D) {
+        const wr = vr + er, wc = vc + ec;
+        if (wr >= 0 && wr < rows && wc >= 0 && wc < cols) {
+          const w = wr * cols + wc, pw = sq[w];
+          if (w === i) { if (pv !== 0) out.push([i, w, 100 + v]); continue; }
+          if (pw * color > 0 || Math.abs(pw) === KING || (caps_only && pw === 0 && pv === 0)) continue;
+          out.push([i, w, 100 + v]);
+        }
+      }
+    }
+  }
+  blast_squares(t, color) {
+    const sq = this.sq, rows = this.rows, cols = this.cols, r = floorDiv(t, cols), c = t % cols, out = [];
+    for (const [dr, dc] of KG_D) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < rows && nc >= 0 && nc < cols) {
+        const n = nr * cols + nc, v = sq[n];
+        if (v && Math.abs(v) !== KING && (JET_HITS_OWN || v * color < 0)) out.push(n);
+      }
+    }
+    return out;
+  }
+  _castles(i, color, out) {
+    const sq = this.sq, home = color === 1 ? 4 : 60;
+    if (i !== home || this.attacked(i, -color)) return;
+    const [ks, qs] = color === 1 ? ["K", "Q"] : ["k", "q"];
+    if (this.castle.includes(ks) && sq[i + 1] === 0 && sq[i + 2] === 0 && sq[i + 3] === color * ROOK &&
+        !this.attacked(i + 1, -color) && !this.attacked(i + 2, -color)) out.push([i, i + 2, 2]);
+    if (this.castle.includes(qs) && sq[i - 1] === 0 && sq[i - 2] === 0 && sq[i - 3] === 0 && sq[i - 4] === color * ROOK &&
+        !this.attacked(i - 1, -color) && !this.attacked(i - 2, -color)) out.push([i, i - 2, 3]);
+  }
+  _tick(color) {
+    const nw = {};
+    for (const s of Object.keys(this.cd)) { let n = this.cd[s]; if (this.sq[s] * color > 0) n -= 1; if (n > 0) nw[s] = n; }
+    return nw;
+  }
+  make(m) {
+    const [f, t, fl] = m, sq = this.sq, cols = this.cols, p = sq[f];
+    let cap = t !== f ? sq[t] : 0;
+    const color = p > 0 ? 1 : -1;
+    const oc = this.castle, oep = this.ep, oh = this.halfmove, ocd = this.cd;
+    const hasCd = Object.keys(ocd).length > 0;
+    const ticked = hasCd ? this._tick(color) : {};
+    let extra = null, touched;
+    this.ep = -1;
+    if (fl === 5) { sq[t] = 0; touched = [t]; }
+    else {
+      sq[f] = 0; sq[t] = p;
+      if (fl === 1) { const cs = t - color * cols; cap = sq[cs]; sq[cs] = 0; }
+      else if (PROMO_KIND[fl]) sq[t] = PROMO_KIND[fl] * color;
+      else if (fl === 2) { sq[f + 1] = sq[f + 3]; sq[f + 3] = 0; }
+      else if (fl === 3) { sq[f - 1] = sq[f - 4]; sq[f - 4] = 0; }
+      else if (fl === 9) { extra = rollPath(f, t, cols).filter(n => sq[n]).map(n => [n, sq[n]]); for (const [n] of extra) sq[n] = 0; }
+      else if (fl >= 100) { const v = fl - 100; if (sq[v]) { extra = [[v, sq[v]]]; sq[v] = 0; } }
+      if (this.army && cap && (p === QUEEN || p === -QUEEN)) {
+        const bl = this.blast_squares(t, color);
+        if (bl.length) { extra = (extra || []).concat(bl.map(n => [n, sq[n]])); for (const n of bl) sq[n] = 0; }
+      }
+      touched = [f, t];
+      const k = Math.abs(p);
+      if (k === PAWN && Math.abs(t - f) === 2 * cols) this.ep = floorDiv(f + t, 2);
+      else if (k === KING) this.kings[color] = t;
+    }
+    if (this.castle) {
+      let rm = touched.map(x => CASTLE_RM[x] || "").join("");
+      if (extra) rm += extra.map(([n]) => CASTLE_RM[n] || "").join("");
+      if (rm) this.castle = this.castle.split("").filter(x => !rm.includes(x)).join("");
+    }
+    this.halfmove = (Math.abs(p) === PAWN || cap || extra || fl === 5) ? 0 : this.halfmove + 1;
+    this.turn = -color;
+    if (hasCd || (fl === 5 && Math.abs(p) === BISHOP)) {
+      const nw = ticked;
+      delete nw[t];
+      for (const [n2] of (extra || [])) delete nw[n2];
+      if (fl === 5) { if (Math.abs(p) === BISHOP) nw[f] = ARTILLERY_COOLDOWN; }
+      else if (nw[f] !== undefined) { nw[t] = nw[f]; delete nw[f]; }
+      this.cd = nw;
+    }
+    return [[f, t, fl], p, cap, oc, oep, oh, extra, ocd];
+  }
+  unmake(u) {
+    const [[f, t, fl], p, cap, oc, oep, oh, extra, ocd] = u;
+    this.cd = ocd;
+    const sq = this.sq, cols = this.cols, color = p > 0 ? 1 : -1;
+    sq[f] = p;
+    if (fl === 1) { sq[t] = 0; sq[t - color * cols] = cap; }
+    else if (t !== f) sq[t] = cap;
+    if (fl === 2) { sq[f + 3] = sq[f + 1]; sq[f + 1] = 0; }
+    else if (fl === 3) { sq[f - 4] = sq[f - 1]; sq[f - 1] = 0; }
+    if (extra) for (const [n, v] of extra) sq[n] = v;
+    if (Math.abs(p) === KING) this.kings[color] = f;
+    this.castle = oc; this.ep = oep; this.halfmove = oh; this.turn = color;
+  }
+  legal() {
+    const color = this.turn, res = [];
+    for (const m of this.pseudo(color)) { const u = this.make(m); if (!this.attacked(this.kings[color], -color)) res.push(m); this.unmake(u); }
+    return res;
+  }
+  order(moves) {
+    const sq = this.sq, V = this.vals;
+    const key = m => {
+      const v = sq[m[1]];
+      let s = v ? 10 * V[Math.abs(v)] - floorDiv(V[Math.abs(sq[m[0]])], 10) : 0;
+      if (m[2] === 4) s += 800; else if (m[2] === 1) s += 100; else if (m[2] === 9) s += 400;
+      return -s;
+    };
+    const keyed = moves.map((m, i) => [key(m), i, m]);
+    keyed.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    for (let i = 0; i < moves.length; i++) moves[i] = keyed[i][2];
+  }
+  evaluate() {
+    const sq = this.sq, cols = this.cols, rows = this.rows, cen = this.cen, V = this.vals;
+    let s = 0, npm = 0;
+    for (let i = 0; i < sq.length; i++) {
+      const p = sq[i];
+      if (p === 0) continue;
+      const k = p > 0 ? p : -p;
+      let v = V[k];
+      if (k > 1 && k < 6) npm += v;
+      if (k === PAWN) { const r = floorDiv(i, cols); v += (p > 0 ? r : rows - 1 - r) * 7 + floorDiv(cen[i], 2); }
+      else if (k === KNIGHT || k === BISHOP) v += cen[i];
+      s += p > 0 ? v : -v;
+    }
+    const endgame = npm < this.end_thr * 2;
+    for (const color of [1, -1]) {
+      const ki = this.kings[color], r = floorDiv(ki, cols), home = color === 1 ? r : rows - 1 - r;
+      const kv = endgame ? cen[ki] * 3 : -home * 12;
+      s += color === 1 ? kv : -kv;
+    }
+    if (endgame && Math.abs(s) > 250) {
+      const win = s > 0 ? 1 : -1, wk = this.kings[win], lk = this.kings[-win];
+      const dist = Math.abs(floorDiv(wk, cols) - floorDiv(lk, cols)) + Math.abs(wk % cols - lk % cols);
+      s += (-cen[lk] * 2 + (cols + rows - dist) * 4) * win;
+    }
+    return s;
+  }
+  insufficient() {
+    if (this.army) return this.sq.every(p => !p || Math.abs(p) === KING);
+    let minors = 0;
+    for (const p of this.sq) { const k = Math.abs(p); if (k === PAWN || k === ROOK || k === QUEEN) return false; if (k === KNIGHT || k === BISHOP) minors++; }
+    return minors <= 1;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Search
+// ---------------------------------------------------------------------------------------------------------------
+const TIMEOUT = {timeout: true};
+class Ctx { constructor() { this.nodes = 0; this.deadline = Infinity; } }
+function qsearch(b, alpha, beta, ctx, qd) {
+  ctx.nodes++;
+  if ((ctx.nodes & 1023) === 0 && now() > ctx.deadline) throw TIMEOUT;
+  const color = b.turn, stand = b.evaluate() * color;
+  if (stand >= beta) return stand;
+  if (stand > alpha) alpha = stand;
+  if (qd <= 0) return stand;
+  let moves = b.pseudo(color, true);
+  b.order(moves);
+  if (b.army) moves = moves.slice(0, 8);
+  for (const m of moves) {
+    const u = b.make(m);
+    if (b.attacked(b.kings[color], -color)) { b.unmake(u); continue; }
+    const s = -qsearch(b, -beta, -alpha, ctx, qd - 1);
+    b.unmake(u);
+    if (s >= beta) return s;
+    if (s > alpha) alpha = s;
+  }
+  return alpha;
+}
+function negamax(b, depth, alpha, beta, ply, ctx) {
+  if (depth <= 0) return qsearch(b, alpha, beta, ctx, b.army ? 2 : 4);
+  ctx.nodes++;
+  if ((ctx.nodes & 1023) === 0 && now() > ctx.deadline) throw TIMEOUT;
+  const color = b.turn, moves = b.pseudo(color);
+  b.order(moves);
+  let best = -INF, legal = 0;
+  for (const m of moves) {
+    const u = b.make(m);
+    if (b.attacked(b.kings[color], -color)) { b.unmake(u); continue; }
+    legal++;
+    const s = -negamax(b, depth - 1, -beta, -alpha, ply + 1, ctx);
+    b.unmake(u);
+    if (s > best) best = s;
+    if (best > alpha) alpha = best;
+    if (alpha >= beta) break;
+  }
+  if (legal === 0) return b.attacked(b.kings[color], -color) ? -MATE + ply : 0;
+  return best;
+}
+function chooseMove(b, elo, tlimit) {
+  const [depthMax, noise, randP] = LEVELS[elo];
+  let legal = b.legal();
+  if (!legal.length) return null;
+  if (legal.length === 1) return legal[0];
+  if (Math.random() < randP) return choice(legal);
+  shuffle(legal);
+  b.order(legal);
+  const color = b.turn, quick = [];
+  for (const m of legal) { const u = b.make(m); quick.push([b.evaluate() * color, m]); b.unmake(u); }
+  const ctx = new Ctx(), end = now() + tlimit;
+  let result = null;
+  for (let d = 1; d <= depthMax; d++) {
+    ctx.deadline = end;
+    const res = [];
+    let alpha = -INF;
+    try {
+      for (const m of legal) {
+        const u = b.make(m);
+        let s;
+        try { s = noise ? -negamax(b, d - 1, -INF, INF, 1, ctx) : -negamax(b, d - 1, -INF, -alpha, 1, ctx); }
+        finally { b.unmake(u); }
+        res.push([s, m]);
+        if (s > alpha) alpha = s;
+      }
+    } catch (e) {
+      if (e !== TIMEOUT) throw e;
+      if (d === 1) { result = res.concat(quick.filter(q => !res.some(r => r[1] === q[1]))); }
+      break;
+    }
+    result = res;
+    if (now() > end || Math.abs(alpha) > MATE - 100) break;
+    legal = result.slice().sort((x, y) => y[0] - x[0]).map(x => x[1]);
+  }
+  if (!result || !result.length) return legal[0];
+  let best = null, bestS = -Infinity;
+  for (const [s, m] of result) { const v = noise ? s + gauss(noise) : s; if (v > bestS) { bestS = v; best = m; } }
+  return best;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Four-player board (pieces are owner * 10 + kind; 0 = empty)
+// ---------------------------------------------------------------------------------------------------------------
+const own = x => floorDiv(x, 10), kind = x => x % 10, pc4 = (p, k) => p * 10 + k;
+class Board4 {
+  constructor(layout = "standard", army = false, teams = false) {
+    this.layout = layout; this.army = army; this.teams = teams;
+    this.hostile = [0, 1, 2, 3].map(p => [0, 1, 2, 3].map(o => o !== p && (!teams || o % 2 !== p % 2)));
+    this.cd = {};
+    [this.N, this.cut] = layout === "military" ? [17, 4] : [14, 3];
+    const N = this.N, cut = this.cut;
+    this.ok = [];
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) this.ok.push(!((r < cut || r > N - 1 - cut) && (c < cut || c > N - 1 - cut)));
+    this.sq = new Array(N * N).fill(0);
+    this.alive = [true, true, true, true]; this.score = [0, 0, 0, 0]; this.kings = [-1, -1, -1, -1];
+    this.turn = 0; this.since_cap = 0; this.dbl = layout === "standard";
+    const rows = layout === "military"
+      ? [[ROOK, ROOK, QUEEN, ROOK, KING, ROOK, QUEEN, ROOK, ROOK], [BISHOP, KNIGHT, KNIGHT, BISHOP, KNIGHT, BISHOP, KNIGHT, KNIGHT, BISHOP],
+         new Array(9).fill(PAWN), new Array(9).fill(PAWN)]
+      : [[ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK], new Array(8).fill(PAWN)];
+    for (let p = 0; p < 4; p++) rows.forEach((row, r) => row.forEach((k, c) => {
+      let rr = r, cc = cut + c;
+      for (let q = 0; q < p; q++) [rr, cc] = [N - 1 - cc, rr];
+      this.sq[rr * N + cc] = pc4(p, k);
+      if (k === KING) this.kings[p] = rr * N + cc;
+    }));
+    this.step = SIDE.map(([a, b]) => a * N + b);
+    this.king_home = this.kings.slice();
+    this.rook_home = {};
+    this.cr = ["", "", "", ""];
+    if (layout === "standard") {
+      this.cr = ["KQ", "KQ", "KQ", "KQ"];
+      for (let p = 0; p < 4; p++) { const s = this.step[p], ki = this.kings[p]; this.rook_home[ki + 3 * s] = [p, "K"]; this.rook_home[ki - 4 * s] = [p, "Q"]; }
+    }
+  }
+  foes(p) { const h = this.hostile[p], al = this.alive; return [0, 1, 2, 3].map(o => h[o] || (o !== p && !al[o])); }
+  is_foe(p, x) { const o = own(x); return o !== p && (this.hostile[p][o] || !this.alive[o]); }
+  over() { const al = this.alive; if (al.filter(Boolean).length <= 1) return true; return this.teams && (!(al[0] || al[2]) || !(al[1] || al[3])); }
+  is_promo(p, r, c) { const e = this.N - 1 - this.cut; return [r === e, c === e, r === this.cut, c === this.cut][p]; }
+  on_start(p, r, c) { const e = this.N - 2; return [r === 1, c === 1, r === e, c === e][p]; }
+  inb(r, c) { return r >= 0 && r < this.N && c >= 0 && c < this.N && this.ok[r * this.N + c]; }
+  pseudo(p) {
+    const hs = this.foes(p), sq = this.sq, N = this.N, out = [];
+    for (let i = 0; i < N * N; i++) {
+      const x0 = sq[i];
+      if (!x0 || own(x0) !== p) continue;
+      const k = kind(x0), r = floorDiv(i, N), c = i % N;
+      if (k === PAWN) {
+        const [dr, dc] = FDIRS[p];
+        let nr = r + dr, nc = c + dc;
+        if (this.army && this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, 5]); }
+        if (this.inb(nr, nc) && !sq[nr * N + nc]) {
+          out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]);
+          if (this.dbl && this.on_start(p, r, c)) { const r2 = nr + dr, c2 = nc + dc; if (this.ok[r2 * N + c2] && !sq[r2 * N + c2]) out.push([i, r2 * N + c2, 0]); }
+        }
+        const perps = dr ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+        for (const [pr, pc] of perps) {
+          nr = r + dr + pr; nc = c + dc + pc;
+          if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]); }
+        }
+      } else if (k === KNIGHT || k === KING) {
+        for (const [dr, dc] of (k === KNIGHT ? KN_D : KG_D)) {
+          const nr = r + dr, nc = c + dc;
+          if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (!x || (hs[own(x)] && kind(x) !== KING)) out.push([i, nr * N + nc, 0]); }
+        }
+        if (k === KING && this.cr[p] && i === this.king_home[p]) this._castles(i, p, out);
+        else if (k === KNIGHT && this.army) this._heli(i, p, out);
+      } else {
+        const dirs = k === ROOK ? ORTH : k === BISHOP ? DIAG : KG_D;
+        for (const [dr, dc] of dirs) {
+          let nr = r + dr, nc = c + dc, rolled = false;
+          while (this.inb(nr, nc)) {
+            const x = sq[nr * N + nc];
+            if (!x) out.push([i, nr * N + nc, rolled ? 9 : 0]);
+            else {
+              if (hs[own(x)] && kind(x) !== KING) {
+                out.push([i, nr * N + nc, rolled ? 9 : 0]);
+                if (this.army && k === ROOK) { rolled = true; nr += dr; nc += dc; continue; }
+              }
+              break;
+            }
+            nr += dr; nc += dc;
+          }
+        }
+      }
+    }
+    if (this.army) {
+      let targets = null;
+      for (let i = 0; i < N * N; i++) {
+        const x = sq[i];
+        if (x && own(x) === p && kind(x) === BISHOP && !this.cd[i]) {
+          if (targets === null) { targets = []; for (let t = 0; t < N * N; t++) if (sq[t] && hs[own(sq[t])] && kind(sq[t]) !== KING) targets.push(t); }
+          for (const t of targets) out.push([i, t, 5]);
+        }
+      }
+    }
+    return out;
+  }
+  _heli(i, p, out) {
+    const hs = this.foes(p), sq = this.sq, N = this.N, r = floorDiv(i, N), c = i % N;
+    for (const [dr, dc] of KN_D) {
+      const vr = r + dr, vc = c + dc;
+      if (!this.inb(vr, vc)) continue;
+      const v = vr * N + vc, x = sq[v];
+      if (x && (!hs[own(x)] || kind(x) === KING)) continue;
+      for (const [er, ec] of KN_D) {
+        const wr = vr + er, wc = vc + ec;
+        if (this.inb(wr, wc)) {
+          const w = wr * N + wc, y = sq[w];
+          if (w === i) { if (x) out.push([i, w, 1000 + v]); }
+          else if (!(y && (!hs[own(y)] || kind(y) === KING))) out.push([i, w, 1000 + v]);
+        }
+      }
+    }
+  }
+  blast_squares(t, p) {
+    const sq = this.sq, N = this.N, r = floorDiv(t, N), c = t % N, out = [];
+    for (const [dr, dc] of KG_D) {
+      const nr = r + dr, nc = c + dc;
+      if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && kind(x) !== KING && (JET_HITS_OWN || this.is_foe(p, x))) out.push(nr * N + nc); }
+    }
+    return out;
+  }
+  _castles(i, p, out) {
+    const sq = this.sq, s = this.step[p];
+    if (this.attacked(i, p)) return;
+    const rights = this.cr[p];
+    if (rights.includes("K") && !sq[i + s] && !sq[i + 2 * s] && sq[i + 3 * s] === pc4(p, ROOK) &&
+        !this.attacked(i + s, p) && !this.attacked(i + 2 * s, p)) out.push([i, i + 2 * s, 2]);
+    if (rights.includes("Q") && !sq[i - s] && !sq[i - 2 * s] && !sq[i - 3 * s] && sq[i - 4 * s] === pc4(p, ROOK) &&
+        !this.attacked(i - s, p) && !this.attacked(i - 2 * s, p)) out.push([i, i - 2 * s, 3]);
+  }
+  attacked(s, me) {
+    const sq = this.sq, al = this.alive, N = this.N, r = floorDiv(s, N), c = s % N;
+    const foe = [0, 1, 2, 3].map(o => o !== me && al[o] && !(this.teams && o % 2 === me % 2));
+    for (let q = 0; q < 4; q++) {
+      if (!foe[q]) continue;
+      const [dr, dc] = FDIRS[q], [pr, pc] = dr ? [0, 1] : [1, 0];
+      for (const sg of [-1, 1]) {
+        const rr = r - dr - sg * pr, cc = c - dc - sg * pc;
+        if (rr >= 0 && rr < N && cc >= 0 && cc < N) { const x = sq[rr * N + cc]; if (x && own(x) === q && kind(x) === PAWN) return true; }
+      }
+    }
+    for (const [dirs, kd] of [[KN_D, KNIGHT], [KG_D, KING]]) for (const [dr, dc] of dirs) {
+      const nr = r + dr, nc = c + dc;
+      if (nr >= 0 && nr < N && nc >= 0 && nc < N) { const x = sq[nr * N + nc]; if (x && kind(x) === kd && foe[own(x)]) return true; }
+    }
+    for (const [dirs, kd] of [[ORTH, ROOK], [DIAG, BISHOP]]) for (const [dr, dc] of dirs) {
+      let nr = r + dr, nc = c + dc;
+      if (this.army && kd === ROOK) {
+        const owners = new Set(); let first = true;
+        while (this.inb(nr, nc)) {
+          const x = sq[nr * N + nc];
+          if (x) {
+            const o = own(x), key = this.teams ? o % 2 : o;
+            if (foe[o] && ((kind(x) === ROOK && !owners.has(key)) || (kind(x) === QUEEN && first))) return true;
+            if (kind(x) === KING) break;
+            if (al[o]) owners.add(key);
+            first = false;
+          }
+          nr += dr; nc += dc;
+        }
+        continue;
+      }
+      while (this.inb(nr, nc)) {
+        const x = sq[nr * N + nc];
+        if (x) { if (foe[own(x)] && (kind(x) === kd || kind(x) === QUEEN)) return true; break; }
+        nr += dr; nc += dc;
+      }
+    }
+    return false;
+  }
+  make(m, p) {
+    const [f, t, fl] = m, sq = this.sq, pc = sq[f], cap = t !== f ? sq[t] : 0, old = this.cr, oldCd = this.cd;
+    let extra = null, touched;
+    const ticked = {};
+    for (const s of Object.keys(oldCd)) { let n = oldCd[s]; if (sq[s] && own(sq[s]) === p) n -= 1; if (n > 0) ticked[s] = n; }
+    if (fl === 5) { sq[t] = 0; touched = [t]; }
+    else {
+      sq[f] = 0;
+      sq[t] = PROMO4[fl] ? pc4(p, PROMO4[fl]) : pc;
+      if (fl === 2 || fl === 3) {
+        const s = this.step[p];
+        if (fl === 2) { sq[f + s] = sq[f + 3 * s]; sq[f + 3 * s] = 0; } else { sq[f - s] = sq[f - 4 * s]; sq[f - 4 * s] = 0; }
+      } else if (fl === 9) { extra = rollPath(f, t, this.N).filter(n => sq[n]).map(n => [n, sq[n]]); for (const [n] of extra) sq[n] = 0; }
+      else if (fl >= 1000) { const v = fl - 1000; if (sq[v]) { extra = [[v, sq[v]]]; sq[v] = 0; } }
+      if (this.army && kind(pc) === QUEEN && cap) {
+        const bl = this.blast_squares(t, p);
+        if (bl.length) { extra = (extra || []).concat(bl.map(n => [n, sq[n]])); for (const n of bl) sq[n] = 0; }
+      }
+      if (kind(pc) === KING) this.kings[p] = t;
+      touched = [f, t];
+    }
+    if (Object.keys(this.rook_home).length) {
+      if (extra) touched = touched.concat(extra.map(e => e[0]));
+      const rm = [];
+      if (kind(pc) === KING && f === this.king_home[p] && fl !== 5) rm.push([p, "K"], [p, "Q"]);
+      for (const s of touched) if (this.rook_home[s]) rm.push(this.rook_home[s]);
+      if (rm.length) { const nw = old.slice(); for (const [q, side] of rm) nw[q] = nw[q].replace(side, ""); this.cr = nw; }
+    }
+    if (Object.keys(oldCd).length || (fl === 5 && kind(pc) === BISHOP)) {
+      const nw = ticked;
+      delete nw[t];
+      for (const [n2] of (extra || [])) delete nw[n2];
+      if (fl === 5) { if (kind(pc) === BISHOP) nw[f] = ARTILLERY_COOLDOWN; }
+      else if (nw[f] !== undefined) { nw[t] = nw[f]; delete nw[f]; }
+      this.cd = nw;
+    }
+    return [f, t, pc, cap, old, fl, extra, oldCd];
+  }
+  unmake(u) {
+    const [f, t, pc, cap, old, fl, extra, oldCd] = u, p = own(pc), sq = this.sq;
+    this.cd = oldCd;
+    sq[t] = cap; sq[f] = pc;
+    if (fl === 2 || fl === 3) {
+      const s = this.step[p];
+      if (fl === 2) { sq[f + 3 * s] = sq[f + s]; sq[f + s] = 0; } else { sq[f - 4 * s] = sq[f - s]; sq[f - s] = 0; }
+    }
+    if (extra) for (const [n, x] of extra) sq[n] = x;
+    if (kind(pc) === KING) this.kings[p] = f;
+    this.cr = old;
+  }
+  legal(p) { const res = []; for (const m of this.pseudo(p)) { const u = this.make(m, p); if (!this.attacked(this.kings[p], p)) res.push(m); this.unmake(u); } return res; }
+  in_check(p) { return this.attacked(this.kings[p], p); }
+}
+
+function bot4Move(b, p, elo, legal) {
+  const [noise, randP] = LEVELS4[elo];
+  if (Math.random() < randP) return choice(legal);
+  const attackedFrom = {};
+  let best = null, bestS = -1e9;
+  const mid = (b.N - 1) / 2;
+  for (const m of legal) {
+    const [f, t, fl] = m, pc = b.sq[f], cap = b.sq[t], k = kind(pc);
+    let gain = (cap && b.alive[own(cap)]) ? POINTS[kind(cap)] : 0, loss = 0;
+    if (b.army) {
+      let extraSq = fl >= 1000 ? [fl - 1000] : [];
+      if (fl === 9) extraSq = rollPath(f, t, b.N);
+      if (k === QUEEN && cap && fl !== 5) extraSq = extraSq.concat(b.blast_squares(t, p));
+      for (const n of extraSq) {
+        const x = b.sq[n];
+        if (!x) continue;
+        if (!b.is_foe(p, x)) loss += SAFE_V[kind(x)]; else if (b.alive[own(x)]) gain += POINTS[kind(x)];
+      }
+    }
+    const dest = fl === 5 ? f : t;
+    if (!(f in attackedFrom)) attackedFrom[f] = b.attacked(f, p);
+    const u = b.make(m, p);
+    let s = gain - loss + (fl === 1 ? 8 : 0) + ((fl === 2 || fl === 3) ? 0.4 : 0);
+    if (b.attacked(dest, p)) s -= SAFE_V[k] * (!gain ? 0.9 : 0.6);
+    if (attackedFrom[f]) s += SAFE_V[k] * 0.5;
+    if (elo >= 900) for (let q = 0; q < 4; q++) {
+      if (q !== p && b.alive[q] && b.hostile[p][q] && b.attacked(b.kings[q], q)) { s += 1.2; if (elo >= 1100 && !b.legal(q).length) s += 20; }
+    }
+    b.unmake(u);
+    const r = floorDiv(t, b.N), c = t % b.N;
+    if ((k === KNIGHT || k === BISHOP || k === PAWN) && fl !== 5) s += (mid - Math.abs(r - mid) + mid - Math.abs(c - mid)) * 0.04;
+    if (k === QUEEN && gain === 0) s -= 0.3;
+    s += gauss(noise);
+    if (s > bestS) { best = m; bestS = s; }
+  }
+  return best;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Game rules on top of the boards (notation, game end, 4-player scoring) - no drawing here
+// ---------------------------------------------------------------------------------------------------------------
+function sqName(i, cols) { return String.fromCharCode(97 + i % cols) + (floorDiv(i, cols) + 1); }
+function moveText2(b, m, army) {             // Game2P.move_text (before the move is made)
+  const [f, t, fl] = m;
+  if (fl === 2) return "O-O";
+  if (fl === 3) return "O-O-O";
+  const L = LETTER[Math.abs(b.sq[f])], nm = i => sqName(i, b.cols);
+  if (fl === 5) return L + nm(f) + "*" + nm(t);
+  if (fl >= 100) return L + nm(f) + "-" + nm(fl - 100) + "-" + nm(t);
+  const cap = b.sq[t] !== 0 || fl === 1;
+  let s = L + nm(f) + (cap ? "x" : "-") + nm(t);
+  if (army && Math.abs(b.sq[f]) === QUEEN && b.sq[t]) s += "*";
+  if (PROMO_KIND[fl]) s += "=" + LETTER[PROMO_KIND[fl]];
+  return s;
+}
+function gameEnd2(b, legal) {                // Game2P.check_end
+  if (!legal.length) return b.in_check() ? "Checkmate - " + (b.turn === -1 ? "White" : "Black") + " wins!" : "Stalemate - draw";
+  if (b.halfmove >= 100) return "Draw - 50 move rule";
+  if (b.history.filter(k => k === b.key()).length >= 3) return "Draw - threefold repetition";
+  if (!b.military && b.insufficient()) return "Draw - insufficient material";
+  return null;
+}
+function moveText4(b, m, p) {
+  const [f, t, fl] = m, nm = i => sqName(i, b.N);
+  if (fl === 2) return "O-O";
+  if (fl === 3) return "O-O-O";
+  if (fl === 5) return nm(f) + "*" + nm(t);
+  if (fl >= 1000) return nm(f) + "-" + nm(fl - 1000) + "-" + nm(t);
+  return nm(f) + (b.sq[t] ? "x" : "-") + nm(t);
+}
+class Rules4 {                                 // the non-drawing half of Game4P
+  constructor(layout, army, teams, human) {
+    this.b = new Board4(layout, army, teams); this.teams = teams; this.army = army; this.human = human;
+    this.log = []; this.events = []; this.result = null; this.result_neutral = null;
+    this.legal = this.b.legal(0); this.notes = [];
+  }
+  play(m) {                                   // returns info for animation: {pc, cap, extra, p}
+    const b = this.b, p = b.turn, [f, t, fl] = m, pc = b.sq[f];
+    this.events.push(["m", p, [f, t, fl]]);
+    this.log.push(PLAYER_NAMES[p][0] + ": " + moveText4(b, m, p));
+    const u = b.make(m, p), cap = u[3], extra = u[6] || [];
+    const got = [cap].concat(extra.map(e => e[1]));
+    if (got.some(x => x && b.alive[own(x)])) b.since_cap = 0; else b.since_cap += 1;
+    b.score[p] += got.filter(x => x && b.alive[own(x)]).reduce((a, x) => a + POINTS[kind(x)], 0);
+    this.advance(p);
+    return {p, pc, cap, extra};
+  }
+  advance(mover) {
+    const b = this.b;
+    let cur = mover;
+    for (;;) {
+      if (b.over() || b.since_cap >= NOCAP_LIMIT) { this.finish(); return; }
+      cur = (cur + 1) % 4;
+      if (!b.alive[cur]) continue;
+      const moves = b.legal(cur);
+      if (moves.length) { b.turn = cur; this.legal = moves; return; }
+      b.alive[cur] = false;
+      let note;
+      if (b.in_check(cur)) { b.score[mover] += 20; note = PLAYER_NAMES[mover] + " checkmated " + PLAYER_NAMES[cur] + "! (+20)"; }
+      else { b.score[cur] += 20; note = PLAYER_NAMES[cur] + " is stalemated (+20)"; }
+      this.log.push(note); this.notes.push([cur, note]);
+    }
+  }
+  teamScore(t) { return this.b.score[t] + this.b.score[t + 2]; }
+  finish() {
+    const b = this.b;
+    if (this.teams) {
+      const a = this.teamScore(0), c = this.teamScore(1);
+      const out0 = !(b.alive[0] || b.alive[2]), out1 = !(b.alive[1] || b.alive[3]);
+      let aWins;
+      if (out1 && !out0) aWins = true; else if (out0 && !out1) aWins = false; else aWins = a === c ? null : a > c;
+      this.result_neutral = aWins === null ? "Draw - teams tied on " + a :
+        (aWins ? "Red & Yellow win! (" + a + " - " + c + ")" : "Blue & Green win! (" + c + " - " + a + ")");
+      const mine = ((this.human % 2) + 2) % 2;
+      if (aWins === null) this.result = this.result_neutral;
+      else if (aWins === (mine === 0)) this.result = "Your team wins! (" + (mine === 0 ? a + " - " + c : c + " - " + a) + ")";
+      else this.result = this.result_neutral;
+      this.legal = [];
+      return;
+    }
+    const top = Math.max(...b.score), winners = [0, 1, 2, 3].filter(i => b.score[i] === top).map(i => PLAYER_NAMES[i]);
+    this.result = winners.length === 1 ? winners[0] + " wins with " + top + " points!" : "Draw - " + winners.join(" & ") + " tied on " + top;
+    this.result_neutral = this.result;
+    this.legal = [];
+  }
+  resignSeat(p) {
+    if (this.result || !this.b.alive[p]) return;
+    this.events.push(["r", p]);
+    const mover = this.b.turn;
+    this.b.alive[p] = false;
+    this.log.push(PLAYER_NAMES[p] + " resigned");
+    if (mover === p) this.advance(p);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review: rating every move (same rules as chess.py)
+// ---------------------------------------------------------------------------------------------------------------
+const REVIEW_CATS = [["Brilliant", [27, 172, 166]], ["Great", [92, 139, 220]], ["Best", [129, 182, 76]], ["Good", [150, 175, 139]],
+                     ["Book", [168, 128, 90]], ["Forced", [140, 140, 140]], ["Inaccuracy", [247, 198, 49]],
+                     ["Miss", [255, 119, 105]], ["Blunder", [220, 50, 47]]];
+const REVIEW_COLOR = Object.fromEntries(REVIEW_CATS);
+const GOOD_CATS = ["Best", "Great", "Brilliant", "Book", "Forced"];
+const CLAMP = 1500;
+const OPENING_BOOK = `e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8
+e2e4 e7e5 g1f3 b8c6 f1b5 g8f6 e1g1 f6e4 d2d4 e4d6
+e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6
+e2e4 e7e5 g1f3 b8c6 f1c4 g8f6 d2d3 f8e7
+e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6
+e2e4 e7e5 g1f3 b8c6 b1c3 g8f6 d2d4 e5d4 f3d4
+e2e4 e7e5 g1f3 g8f6 f3e5 d7d6 e5f3 f6e4 d2d4 d6d5
+e2e4 e7e5 g1f3 d7d6 d2d4 g8f6 b1c3 b8d7
+e2e4 e7e5 f2f4 e5f4 g1f3 g7g5
+e2e4 e7e5 b1c3 g8f6 f2f4 d7d5
+e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1e3 e7e5
+e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7
+e2e4 c7c5 g1f3 b8c6 d2d4 c5d4 f3d4 g8f6 b1c3 e7e5
+e2e4 c7c5 g1f3 e7e6 d2d4 c5d4 f3d4 a7a6
+e2e4 c7c5 c2c3 g8f6 e4e5 f6d5 d2d4 c5d4
+e2e4 c7c5 d2d4 c5d4 c2c3 d4c3 b1c3
+e2e4 e7e6 d2d4 d7d5 b1c3 g8f6 c1g5 f8e7 e4e5 f6d7
+e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6
+e2e4 e7e6 d2d4 d7d5 b1c3 f8b4 e4e5 c7c5
+e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6
+e2e4 c7c6 d2d4 d7d5 e4e5 c8f5 g1f3 e7e6
+e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6
+e2e4 d7d6 d2d4 g8f6 b1c3 g7g6 g1f3 f8g7 f1e2 e8g8
+e2e4 g8f6 e4e5 f6d5 d2d4 d7d6 g1f3
+d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3
+d2d4 d7d5 c2c4 d5c4 g1f3 g8f6 e2e3 e7e6 f1c4 c7c5
+d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5
+d2d4 d7d5 c1f4 g8f6 e2e3 c7c5 c2c3 b8c6 g1f3 e7e6
+d2d4 d7d5 g1f3 g8f6 e2e3 e7e6 f1d3 c7c5
+d2d4 g8f6 c1f4 e7e6 e2e3 c7c5 g1f3
+d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5
+d2d4 g8f6 c2c4 g7g6 b1c3 d7d5 c4d5 f6d5 e2e4 d5c3 b2c3 f8g7
+d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5
+d2d4 g8f6 c2c4 e7e6 g1f3 b7b6 g2g3 c8b7 f1g2 f8e7
+d2d4 g8f6 c2c4 e7e6 g2g3 d7d5 f1g2 f8e7 g1f3 e8g8
+d2d4 g8f6 c2c4 c7c5 d4d5 e7e6 b1c3 e6d5 c4d5 d7d6
+d2d4 f7f5 g2g3 g8f6 f1g2 e7e6 g1f3 f8e7
+c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5
+c2c4 c7c5 b1c3 b8c6 g2g3 g7g6 f1g2 f8g7
+g1f3 d7d5 g2g3 g8f6 f1g2 e7e6 e1g1 f8e7 d2d3`;
+const BOOK_PREFIXES = (() => {
+  const sqi = t => (parseInt(t[1]) - 1) * 8 + t.charCodeAt(0) - 97, out = new Set();
+  for (const line of OPENING_BOOK.split("\n")) {
+    const ms = line.trim().split(/\s+/).filter(Boolean).map(m => sqi(m.slice(0, 2)) + "-" + sqi(m.slice(2, 4)));
+    for (let k = 1; k <= ms.length; k++) out.add(ms.slice(0, k).join(" "));
+  }
+  return out;
+})();
+function inBook(variant, moves, i) {
+  if (variant !== "normal" && variant !== "blitz") return false;
+  return BOOK_PREFIXES.has(moves.slice(0, i + 1).map(m => m[0] + "-" + m[1]).join(" "));
+}
+const clamp = s => Math.max(-CLAMP, Math.min(CLAMP, s));
+function rootScores(b0, depth, deadline) {
+  const b = b0.copy(), ctx = new Ctx(); ctx.deadline = deadline;
+  const legal = b.legal(); b.order(legal);
+  const out = new Map();
+  for (const m of legal) { const u = b.make(m); try { out.set(m, -negamax(b, depth - 1, -INF, INF, 1, ctx)); } finally { b.unmake(u); } }
+  return out;
+}
+function mateInOne(b0) {
+  const b = b0.copy();
+  for (const m of b.legal()) { const u = b.make(m); const mate = b.in_check() && !b.legal().length; b.unmake(u); if (mate) return m; }
+  return null;
+}
+function fmtMove(b, m) {
+  const [f, t, fl] = m, nm = i => sqName(i, b.cols);
+  if (fl === 2) return "O-O";
+  if (fl === 3) return "O-O-O";
+  const L = LETTER[Math.abs(b.sq[f])];
+  if (fl === 5) return L + nm(f) + "*" + nm(t);
+  if (fl >= 100) return L + nm(f) + "-" + nm(fl - 100) + "-" + nm(t);
+  const s = L + nm(f) + ((b.sq[t] !== 0 || fl === 1) ? "x" : "-") + nm(t);
+  return s + (PROMO_KIND[fl] ? "=" + LETTER[PROMO_KIND[fl]] : "");
+}
+function findMove(scores, m) { for (const k of scores.keys()) if (sameMove(k, m)) return k; return null; }
+function classifyMove(b, m, budget, lastTo = null, depthCap = 3) {
+  const vals = b.army ? ARMY_VALS : VALS, start = now();
+  let scores = rootScores(b, 1, Infinity);
+  for (const [depth, limit] of [[2, Math.max(2 * budget, 0.3)], [3, budget]]) {
+    if (depth > depthCap) break;
+    try { scores = rootScores(b, depth, start + limit); } catch (e) { if (e !== TIMEOUT) throw e; break; }
+  }
+  const n = scores.size;
+  let key = findMove(scores, m);
+  if (key === null) { const bb = b.copy(); bb.make(m); key = m; scores.set(m, -negamax(bb, 1, -INF, INF, 1, new Ctx())); }
+  const mate = mateInOne(b);
+  if (mate !== null) scores.set(findMove(scores, mate) || mate, MATE);
+  const after = b.copy(); after.make(m);
+  if (!after.legal().length) scores.set(key, after.in_check() ? MATE : Math.min(scores.get(key), 0));
+  else if (mateInOne(after) !== null) scores.set(key, -MATE);
+  const ranked = [...scores.entries()].sort((x, y) => y[1] - x[1]);
+  const bestM = ranked[0][0], best = clamp(ranked[0][1]), played = clamp(scores.get(key));
+  const second = ranked.length > 1 ? clamp(ranked[1][1]) : best;
+  const loss = Math.max(0, best - played), bestTxt = fmtMove(b, bestM);
+  const R = cat => [cat, loss, bestTxt, bestM.slice(), played];
+  if (n <= 1) return R("Forced");
+  if (loss <= 10) {
+    const [f, t, fl] = m, mover = b.turn, piece = Math.abs(b.sq[f]);
+    const taken = b.sq[t] && fl !== 5 ? Math.abs(b.sq[t]) : 0;
+    let sacrifice = false;
+    if (![2, 3, 5].includes(fl) && vals[piece] >= 300 && vals[piece] - vals[taken] >= 200) {
+      const u = b.make(m); const att = b.attacked(t, -mover), def = b.attacked(t, mover); b.unmake(u);
+      sacrifice = att && (!def || vals[piece] >= 500);
+    }
+    if (sacrifice && loss <= 25 && played >= -50 && best < 700) return R("Brilliant");
+    const recapture = lastTo !== null && t === lastTo;
+    if (best - second >= 150 && best > -300 && best < 600 && !recapture) return R("Great");
+    return R("Best");
+  }
+  if (loss <= 50) return R("Good");
+  if (best >= 200 && played > -150 && loss >= 150) return R("Miss");
+  if (loss <= 200) return R("Inaccuracy");
+  return R("Blunder");
+}
+function reviewGame(variant, moves, onProgress, totalBudget = 20) {   // generator-friendly: one move per call
+  const b = new Board(boardVariant(variant));
+  const per = Math.max(0.15, Math.min(0.6, totalBudget / Math.max(1, moves.length)));
+  let lastTo = null, i = 0;
+  const results = [];
+  return function step() {
+    if (i >= moves.length) return null;
+    const m = moves[i];
+    let r;
+    try { r = classifyMove(b, m, per, lastTo); if (r[0] !== "Forced" && inBook(variant, moves, i)) r = ["Book"].concat(r.slice(1)); }
+    catch (e) { r = null; }
+    results.push(r);
+    b.make(m); lastTo = m[1]; i++;
+    if (onProgress) onProgress(i, r);
+    return r;
+  };
+}
+// ENGINE-END
+</script>
+<script>
+(function () {
+"use strict";
+if (window.__pgcSkipApp) return;               // a newer cached version is about to replace this page
+const ENGINE_SRC = document.getElementById("engine-src").textContent;
+const E = new Function(ENGINE_SRC + `
+return {Board, Board4, Rules4, chooseMove, bot4Move, rootScores, classifyMove, mateInOne, fmtMove, moveText2, gameEnd2,
+        inBook, reviewGame, PIECE_NAME, LEVELS, ELOS, MATE, INF, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, LETTER, GLYPH, PROMO_KIND, PROMO4,
+        ARMY_UNITS, PLAYER_NAMES, REVIEW_CATS, REVIEW_COLOR, GOOD_CATS, CLAMP, own, kind, pc4, sqName, sameMove, hasMove,
+        boardVariant, choice, now, TIMEOUT, setNocap: v => { NOCAP_LIMIT = v; }};`)();
+const {PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, MATE, CLAMP} = E;
+
+// ---------------------------------------------------------------------------------------------------------------
+// Canvas, scaling, input
+// ---------------------------------------------------------------------------------------------------------------
+const WIN_W = 1200, W = 1000, H = 760, VIEW_DX = 100, BOARD_PX = 720;
+const LIGHT = "rgb(238,216,180)", DARK = "rgb(172,128,92)", BG = "rgb(36,34,32)", PANEL = "rgb(50,47,44)";
+const TEXT = "rgb(235,232,226)", MUTED = "rgb(160,155,148)", ACCENT = "rgb(110,170,90)", ERR = "rgb(220,120,90)";
+const PLAYER_COLORS = [[214, 60, 60], [62, 108, 226], [232, 196, 36], [56, 168, 78]], DEAD = [128, 128, 128];
+const rgb = c => "rgb(" + c.join(",") + ")";
+const canvas = document.getElementById("c"), ctx = canvas.getContext("2d");
+let scale = 1, mouse = {x: -1, y: -1}, screen = null, lastFrame = performance.now();
+function resize() {
+  scale = Math.min(window.innerWidth / WIN_W, window.innerHeight / H);
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = WIN_W * scale + "px"; canvas.style.height = H * scale + "px";
+  canvas.width = Math.round(WIN_W * scale * dpr); canvas.height = Math.round(H * scale * dpr);
+  ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+const toLogical = e => { const r = canvas.getBoundingClientRect(); return {x: (e.clientX - r.left) / scale, y: (e.clientY - r.top) / scale}; };
+canvas.addEventListener("contextmenu", e => e.preventDefault());
+canvas.addEventListener("pointermove", e => { mouse = toLogical(e); });
+canvas.addEventListener("pointerdown", e => {
+  if (prompt.open) return;
+  mouse = toLogical(e);
+  const m = screen.menuLike ? {x: mouse.x - VIEW_DX, y: mouse.y} : mouse;
+  if (e.button === 2) { screen.rightDown && screen.rightDown(m); return; }
+  if (e.button === 0) { screen.planClear && screen.planClear(); screen.click(m); }
+});
+canvas.addEventListener("pointerup", e => { if (e.button === 2 && screen.rightUp) screen.rightUp(toLogical(e)); });
+canvas.addEventListener("wheel", e => { if (screen.wheel) { screen.wheel(e.deltaY > 0 ? -1 : 1); e.preventDefault(); } }, {passive: false});
+window.addEventListener("keydown", e => {
+  if (prompt.open) return;
+  if (e.key === "F11" || (e.key.toLowerCase() === "f" && screen.isGame)) { toggleFullscreen(); e.preventDefault(); return; }
+  if (screen.key && screen.key(e)) { e.preventDefault(); return; }
+  if (e.key === "Escape" && screen.back) screen.back();
+});
+function toggleFullscreen() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => {});
+  else document.exitFullscreen && document.exitFullscreen();
+}
+const mousePos = () => screen && screen.menuLike ? {x: mouse.x - VIEW_DX, y: mouse.y} : mouse;
+function setScreen(s) { if (screen && screen.leave) screen.leave(); screen = s; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Drawing helpers (sizes follow the Python version's pygame font sizes)
+// ---------------------------------------------------------------------------------------------------------------
+const R = (x, y, w, h) => ({x, y, w, h});
+const inR = (r, p) => p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+const FONT = '"Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif';
+function setFont(size, bold = true) { ctx.font = (bold ? "600 " : "") + Math.round(size * 0.72) + "px " + FONT; }
+function text(s, size, x, y, color = TEXT, opt = {}) {
+  setFont(size, opt.bold !== false);
+  ctx.fillStyle = color;
+  ctx.textBaseline = opt.center ? "middle" : "top";
+  ctx.textAlign = opt.center ? "center" : opt.right ? "right" : "left";
+  ctx.fillText(String(s), x, y + (opt.center ? 0 : Math.round(size * 0.06)));
+  return ctx.measureText(String(s)).width;
+}
+function textWidth(s, size) { setFont(size); return ctx.measureText(s).width; }
+function rrect(r, color, radius = 8, stroke = 0) {
+  ctx.beginPath(); ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, radius) : ctx.rect(r.x, r.y, r.w, r.h);
+  if (stroke) { ctx.lineWidth = stroke; ctx.strokeStyle = color; ctx.stroke(); } else { ctx.fillStyle = color; ctx.fill(); }
+}
+function button(r, label, selected = false, enabled = true) {
+  const hover = enabled && inR(r, mousePos());
+  rrect(r, !enabled ? "rgb(52,50,48)" : selected ? ACCENT : hover ? "rgb(88,84,80)" : "rgb(68,64,60)");
+  text(label, 26, r.x + r.w / 2, r.y + r.h / 2, enabled ? TEXT : MUTED, {center: true});
+}
+function circle(x, y, rad, color, width = 0) {
+  ctx.beginPath(); ctx.arc(x, y, Math.max(1, rad), 0, Math.PI * 2);
+  if (width) { ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke(); } else { ctx.fillStyle = color; ctx.fill(); }
+}
+function line(x1, y1, x2, y2, color, width) { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.lineWidth = width; ctx.strokeStyle = color; ctx.stroke(); }
+function wrap(s, size, width) {
+  setFont(size); const out = []; let cur = "";
+  for (const w of s.split(" ")) { const c = cur ? cur + " " + w : w; if (ctx.measureText(c).width <= width) cur = c; else { if (cur) out.push(cur); cur = w; } }
+  out.push(cur); return out;
+}
+function overlay(msg, hint) {
+  const x = 20 + (BOARD_PX - 560) / 2, y = 20 + BOARD_PX / 2 - 55;
+  rrect(R(x, y, 560, 110), "rgba(20,20,20,0.88)", 14);
+  text(msg, 38, 20 + BOARD_PX / 2, y + 40, TEXT, {center: true});
+  text(hint, 22, 20 + BOARD_PX / 2, y + 80, MUTED, {center: true});
+}
+
+// pieces: Unicode chess glyphs with an outline (and the unit tag for Military units)
+const pieceCache = new Map();
+const PIECE_FONT = '"Segoe UI Symbol","Noto Sans Symbols2","Noto Sans Symbols","DejaVu Sans","Apple Symbols","Arial Unicode MS",serif';
+function pieceImg(k, fill, outline, size, label) {
+  const key = [k, fill, outline, size, label].join("|");
+  let c = pieceCache.get(key);
+  if (c) return c;
+  const sc = 2, s = Math.round(size * sc);
+  c = document.createElement("canvas"); c.width = c.height = s;
+  const g = c.getContext("2d");
+  g.font = Math.round(s * 0.86) + "px " + PIECE_FONT; g.textAlign = "center"; g.textBaseline = "middle";
+  const ch = E.GLYPH[k] + "\uFE0E";
+  g.lineJoin = "round"; g.lineWidth = s * 0.07; g.strokeStyle = rgb(outline); g.strokeText(ch, s / 2, s * 0.53);
+  g.fillStyle = rgb(fill); g.fillText(ch, s / 2, s * 0.53);
+  if (label) {
+    g.font = "700 " + Math.round(s * 0.17) + "px " + FONT; g.lineWidth = s * 0.05; g.strokeStyle = "rgb(20,20,20)";
+    g.strokeText(label, s / 2, s * 0.86); g.fillStyle = "rgb(255,255,255)"; g.fillText(label, s / 2, s * 0.86);
+  }
+  if (pieceCache.size > 1500) pieceCache.clear();
+  pieceCache.set(key, c);
+  return c;
+}
+function drawImg(img, cx, cy, size, alpha = 1) { ctx.globalAlpha = alpha; ctx.drawImage(img, cx - size / 2, cy - size / 2, size, size); ctx.globalAlpha = 1; }
+
+function drawMarkers(moves, center, cell, occupied, heliMin) {
+  const sorted = moves.slice().sort((a, b) => ((a[2] === 5) - (b[2] === 5)) || ((a[2] >= heliMin) - (b[2] >= heliMin)));
+  for (const m of sorted) {
+    const [cx, cy] = center(m[1]), fl = m[2];
+    if (fl === 5) { circle(cx, cy, Math.max(6, cell / 3), "rgb(220,60,50)", 3); const d = Math.max(8, cell / 2 - 4);
+      line(cx - d, cy, cx + d, cy, "rgb(220,60,50)", 2); line(cx, cy - d, cx, cy + d, "rgb(220,60,50)", 2); }
+    else if (fl === 9) { circle(cx, cy, Math.max(5, cell / 2 - 3), "rgb(150,90,200)", 3); ctx.fillStyle = "rgb(150,90,200)"; ctx.fillRect(cx - cell / 8, cy - cell / 8, cell / 4, cell / 4); }
+    else if (fl >= heliMin) { circle(cx, cy, Math.max(5, cell / 2 - 3), "rgb(70,130,230)", 3); circle(cx, cy, Math.max(3, cell / 10), "rgb(70,130,230)"); }
+    else if (occupied(m[1])) circle(cx, cy, Math.max(6, cell / 2 - 2), "rgb(90,160,90)", 4);
+    else circle(cx, cy, Math.max(3, cell / 8), "rgb(90,160,90)");
+  }
+}
+function drawCooldowns(cd, center, cell, hidden) {
+  for (const s of Object.keys(cd)) {
+    if (hidden.has(+s)) continue;
+    const [cx, cy] = center(+s), r = Math.max(8, cell / 6);
+    circle(cx + cell / 2 - r, cy - cell / 2 + r, r, "rgb(200,50,45)");
+    text(cd[s], Math.max(16, cell / 3), cx + cell / 2 - r, cy - cell / 2 + r, "#fff", {center: true});
+  }
+}
+function drawLegend(x, y) {
+  text("Units", 22, x, y, MUTED); y += 20;
+  for (const k of [PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING]) { const [n, a, blurb] = E.ARMY_UNITS[k]; text(a + " " + (blurb || n), 19, x, y); y += 18; }
+  return y + 8;
+}
+function drawBadge(cat, x, y, r) {
+  circle(x, y, r + 2, "rgb(20,20,20)"); circle(x, y, r, rgb(E.REVIEW_COLOR[cat]));
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#fff"; const w = Math.max(2, r / 4);
+  if (cat === "Best") { ctx.beginPath(); for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = r * (k % 2 ? 0.3 : 0.72); ctx.lineTo(x + rr * Math.cos(a), y + rr * Math.sin(a)); } ctx.fill(); }
+  else if (cat === "Good") { ctx.beginPath(); ctx.moveTo(x - r * .45, y); ctx.lineTo(x - r * .1, y + r * .4); ctx.lineTo(x + r * .5, y - r * .4); ctx.lineWidth = w; ctx.stroke(); }
+  else if (cat === "Miss") { line(x - r * .4, y - r * .4, x + r * .4, y + r * .4, "#fff", w); line(x - r * .4, y + r * .4, x + r * .4, y - r * .4, "#fff", w); }
+  else if (cat === "Book") { ctx.fillRect(x - r * .5 - 1, y - r * .35, r * .5, r * .7); ctx.fillRect(x + 1, y - r * .35, r * .5, r * .7); }
+  else if (cat === "Forced") { ctx.beginPath(); for (const [a, b] of [[-.5, -.2], [0, -.2], [0, -.5], [.55, 0], [0, .5], [0, .2], [-.5, .2]]) ctx.lineTo(x + r * a, y + r * b); ctx.fill(); }
+  else text({Brilliant: "!!", Great: "!", Inaccuracy: "?!", Blunder: "??"}[cat], r * 1.5, x, y + 1, "#fff", {center: true});
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Storage: settings and saved games (this browser only)
+// ---------------------------------------------------------------------------------------------------------------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("pgc_" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("pgc_" + k, JSON.stringify(v)); return true; } catch (e) { return false; } },
+};
+const settings = Object.assign({name: "", replay_arrows: true, replay_icons: true}, store.get("settings", {}));
+const saveSettings = () => store.set("settings", settings);
+const myName = () => settings.name || "Player";
+const savedGames = () => store.get("saved", []);
+function writeSaved(list) { if (!store.set("saved", list.slice(-200))) toast("Couldn't save: browser storage is full or blocked"); }
+function findSaved(rec) {
+  const key = JSON.stringify([rec.variant, rec.moves || null, rec.events || null]);
+  return savedGames().find(g => JSON.stringify([g.variant, g.moves || null, g.events || null]) === key) || null;
+}
+function saveRecord(rec) {                       // returns the stored id; the same game twice keeps one entry
+  const list = savedGames();
+  const old = findSaved(rec);
+  if (old) {
+    const o = list.find(g => g.id === old.id);
+    o.title = rec.title || o.title;
+    if (rec.analysis && !o.analysis) o.analysis = rec.analysis;
+    writeSaved(list); return o.id;
+  }
+  rec.id = "g" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  list.push(rec); writeSaved(list); return rec.id;
+}
+function updateSaved(id, changes) { const list = savedGames(); const g = list.find(x => x.id === id); if (g) { Object.assign(g, changes); writeSaved(list); } }
+const autoTitle = rec => rec.kind === 4 ? (rec.names || []).join(" / ").slice(0, 60) : (rec.white || "?") + " vs " + (rec.black || "?");
+const dateStr = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
+
+// toast (small notice at the top)
+let toastMsg = null;
+function toast(msg, secs = 4) { toastMsg = [msg, performance.now() + secs * 1000]; }
+
+// text prompt (a real input, so phones get their keyboard)
+const prompt = {
+  open: false,
+  show(title, value, onOk) {
+    const el = document.getElementById("prompt");
+    document.getElementById("prompt-title").textContent = title;
+    const inp = document.getElementById("prompt-input"); inp.value = value;
+    el.style.display = "flex"; this.open = true; this.onOk = onOk;
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  },
+  close(ok) {
+    document.getElementById("prompt").style.display = "none"; this.open = false;
+    if (ok && this.onOk) this.onOk(document.getElementById("prompt-input").value.replace(/[\u0000-\u001f]/g, "").trim());
+  },
+};
+document.getElementById("prompt-ok").onclick = () => prompt.close(true);
+document.getElementById("prompt-cancel").onclick = () => prompt.close(false);
+document.getElementById("prompt-input").addEventListener("keydown", e => {
+  if (e.key === "Enter") prompt.close(true); else if (e.key === "Escape") prompt.close(false);
+  e.stopPropagation();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Background engine (Web Workers), with a same-thread fallback
+// ---------------------------------------------------------------------------------------------------------------
+const WORKER_SRC = ENGINE_SRC + `
+function boardFrom(s) {
+  const b = new Board(s.variant);
+  b.sq = s.sq.slice(); b.turn = s.turn; b.castle = s.castle; b.ep = s.ep; b.halfmove = s.halfmove; b.cd = Object.assign({}, s.cd);
+  b.kings = {1: s.kings[0], "-1": s.kings[1]}; b.history = (s.history || []).slice(); return b;
+}
+self.onmessage = e => {
+  const d = e.data;
+  if (d.cmd === "bot") postMessage({id: d.id, move: chooseMove(boardFrom(d.state), d.elo, d.tlimit)});
+  else if (d.cmd === "review") {
+    const step = reviewGame(d.variant, d.moves, (i, r) => postMessage({id: d.id, i: i, r: r}), d.budget || 20);
+    while (step() !== null) {}
+    postMessage({id: d.id, done: true});
+  } else if (d.cmd === "analyse") {
+    const b = boardFrom(d.state), end = now() + d.time, mate = mateInOne(b);
+    for (let depth = 1; depth <= d.maxDepth; depth++) {
+      let sc;
+      try { sc = rootScores(b, depth, end); } catch (err) { if (err === TIMEOUT) break; throw err; }
+      if (mate) for (const k of sc.keys()) if (sameMove(k, mate)) sc.set(k, MATE - 1);
+      const lines = [...sc.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([m, s]) => [m, s, fmtMove(b, m)]);
+      postMessage({id: d.id, depth: depth, lines: lines, turn: b.turn});
+      if (now() > end || Math.abs(lines[0][1]) > MATE - 100) break;
+    }
+  }
+};`;
+let workerUrl = null;
+function makeWorker() {
+  try { workerUrl = workerUrl || URL.createObjectURL(new Blob([WORKER_SRC], {type: "text/javascript"})); return new Worker(workerUrl); }
+  catch (e) { return null; }
+}
+const stateOf = (b, variant) => ({variant, sq: b.sq, turn: b.turn, castle: b.castle, ep: b.ep, halfmove: b.halfmove, cd: b.cd,
+                                  kings: [b.kings[1], b.kings[-1]], history: b.history});
+function boardFrom(s) {
+  const b = new E.Board(E.boardVariant(s.variant));
+  b.sq = s.sq.slice(); b.turn = s.turn; b.castle = s.castle; b.ep = s.ep; b.halfmove = s.halfmove; b.cd = Object.assign({}, s.cd);
+  b.kings = {1: s.kings[0], "-1": s.kings[1]}; b.history = (s.history || []).slice(); return b;
+}
+class Engine {                                   // one worker per job kind; a busy job is cancelled by restarting it
+  constructor() { this.w = null; this.id = 0; this.cb = null; }
+  run(msg, cb) {
+    this.cancel();
+    this.w = makeWorker(); this.cb = cb; const id = ++this.id; msg.id = id;
+    if (!this.w) { setTimeout(() => this.local(msg, cb, id), 20); return; }
+    this.w.onmessage = e => { if (e.data.id === this.id && this.cb) this.cb(e.data); };
+    this.w.postMessage(msg);
+  }
+  local(msg, cb, id) {                           // no workers available: run here (the page may pause briefly)
+    if (id !== this.id) return;
+    if (msg.cmd === "bot") cb({move: E.chooseMove(boardFrom(msg.state), msg.elo, msg.tlimit)});
+    else if (msg.cmd === "review") {
+      const step = E.reviewGame(msg.variant, msg.moves, (i, r) => cb({i, r}), msg.budget || 20);
+      const tick = () => { if (id !== this.id) return; if (step() === null) cb({done: true}); else setTimeout(tick, 0); };
+      tick();
+    } else if (msg.cmd === "analyse") {
+      const b = boardFrom(msg.state); let lines = [];
+      try { const sc = E.rootScores(b, 2, E.now() + 1.5); lines = [...sc.entries()].sort((x, y) => y[1] - x[1]).slice(0, 3).map(([m, s]) => [m, s, E.fmtMove(b, m)]); } catch (e) {}
+      if (lines.length) cb({depth: 2, lines, turn: b.turn});
+    }
+  }
+  cancel() { if (this.w) this.w.terminate(); this.w = null; this.id++; this.cb = null; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Shared board-screen behaviour: animations, planning arrows / highlights, promotion choice
+// ---------------------------------------------------------------------------------------------------------------
+const ease = u => u * u * (3 - 2 * u);
+class BoardScreen {
+  constructor() { this.anim = null; this.fast = false; this.arrows = []; this.marks = new Set(); this.rdrag = null; this.choice = null; this.isGame = true; }
+  startAnim(items, ghosts, shots = [], blasts = [], span = 1) { this.anim = {t0: performance.now(), dur: this.fast ? 120 : 500, items, ghosts, shots, blasts, span, cell: this.cell}; }
+  animating() { if (this.anim && performance.now() - this.anim.t0 >= this.anim.dur) this.anim = null; return !!this.anim; }
+  hidden() { return new Set(this.anim ? this.anim.items.map(i => i[3]) : []); }
+  drawAnim() {
+    const a = this.anim; if (!a) return;
+    const raw = Math.min(1, (performance.now() - a.t0) / a.dur), rm = Math.min(1, raw / a.span), until = a.span < 1 ? a.span : 0.85;
+    const lerp = (p, q, e) => [p[0] + (q[0] - p[0]) * e, p[1] + (q[1] - p[1]) * e];
+    for (const g of a.ghosts) if (raw < (g[2] !== undefined ? g[2] : until)) drawImg(g[0], g[1][0], g[1][1], a.cell);
+    for (const it of a.items) {
+      const [img, c0, c1, , via] = it;
+      const pos = !via ? lerp(c0, c1, ease(rm)) : rm < 0.5 ? lerp(c0, via, ease(rm * 2)) : lerp(via, c1, ease((rm - 0.5) * 2));
+      drawImg(img, pos[0], pos[1], a.cell);
+    }
+    for (const [c0, c1] of a.shots) {
+      if (raw < 0.7) { const p = lerp(c0, c1, raw / 0.7); line(c0[0], c0[1], p[0], p[1], "rgb(255,190,60)", 3); circle(p[0], p[1], Math.max(4, a.cell / 7), "rgb(255,240,150)"); }
+      else circle(c1[0], c1[1], Math.max(2, a.cell * 0.6 * (raw - 0.7) / 0.3), "rgb(255,120,40)", 3);
+    }
+    for (const c of a.blasts) if (raw > a.span) { const rad = a.cell * 1.5 * (raw - a.span) / Math.max(0.01, 1 - a.span);
+      circle(c[0], c[1], Math.max(2, rad), "rgb(255,140,40)", 4); circle(c[0], c[1], Math.max(1, rad / 2), "rgb(255,225,100)", 3); }
+  }
+  // planning: right-click a square to highlight it, right-drag to draw an arrow; any left click clears them
+  rightDown(p) { this.cancel(); this.rdrag = this.posToSq(p); }
+  rightUp(p) {
+    const a = this.rdrag, b = this.posToSq(p); this.rdrag = null;
+    if (a === null || b === null || a === undefined || b === undefined) return;
+    if (a === b) { if (this.marks.has(a)) this.marks.delete(a); else this.marks.add(a); }
+    else { const k = this.arrows.findIndex(x => x[0] === a && x[1] === b); if (k >= 0) this.arrows.splice(k, 1); else this.arrows.push([a, b]); }
+  }
+  planClear() { this.arrows = []; this.marks = new Set(); this.rdrag = null; }
+  drawMarks() { ctx.fillStyle = "rgba(230,80,60,0.5)"; for (const i of this.marks) { const [x, y] = this.sqToXy(i); ctx.fillRect(x, y, this.cell, this.cell); } }
+  drawArrows(extra = [], color = "rgba(60,170,70,0.7)") {
+    const list = this.arrows.map(a => [a, "rgba(60,170,70,0.7)"]).concat(extra.map(a => [a, color]));
+    if (this.rdrag !== null && this.rdrag !== undefined) { const cur = this.posToSq(mouse); if (cur !== null && cur !== undefined && cur !== this.rdrag) list.push([[this.rdrag, cur], "rgba(60,170,70,0.7)"]); }
+    for (const [[a, b], col] of list) {
+      const [x1, y1] = this.center(a), [x2, y2] = this.center(b);
+      const dx = x2 - x1, dy = y2 - y1, d = Math.max(1, Math.hypot(dx, dy)), ux = dx / d, uy = dy / d;
+      const width = Math.max(4, this.cell * 0.2), head = Math.max(10, this.cell * 0.45);
+      const bx = x2 - ux * head, by = y2 - uy * head, sx = x1 + ux * this.cell * 0.25, sy = y1 + uy * this.cell * 0.25, px = -uy, py = ux;
+      const hw = width / 2, hh = head * 0.55;
+      ctx.beginPath();
+      for (const [X, Y] of [[sx + px * hw, sy + py * hw], [bx + px * hw, by + py * hw], [bx + px * hh, by + py * hh], [x2, y2],
+                            [bx - px * hh, by - py * hh], [bx - px * hw, by - py * hw], [sx - px * hw, sy - py * hw]]) ctx.lineTo(X, Y);
+      ctx.fillStyle = col; ctx.fill();
+    }
+  }
+  choiceRects() {
+    const w = 300, h = 36, gap = 6, total = (h + gap) * this.choice.length + 50, x = 20 + (BOARD_PX - w) / 2, y = 20 + (BOARD_PX - total) / 2;
+    return [R(x, y, w, total), this.choice.map((_, i) => R(x + 12, y + 40 + i * (h + gap), w - 24, h))];
+  }
+  drawChoice() {
+    if (!this.choice) return;
+    const [box, rects] = this.choiceRects();
+    rrect(box, "rgb(24,22,20)", 12); rrect(box, ACCENT, 12, 2);
+    text("Choose (right-click cancels)", 24, box.x + box.w / 2, box.y + 20, TEXT, {center: true});
+    this.choice.forEach(([label], i) => button(rects[i], label));
+  }
+  choiceClick(p) {
+    const [, rects] = this.choiceRects();
+    for (let i = 0; i < rects.length; i++) if (inR(rects[i], p)) { const m = this.choice[i][1]; this.choice = null; this.play(m); return; }
+    this.cancel();
+  }
+  cancel() { this.sel = null; this.selMoves = []; this.choice = null; }
+  panelBg(px = 760) { ctx.fillStyle = PANEL; ctx.fillRect(px - 10, 0, WIN_W - px + 10, H); }
+  buttonsClick(p) { for (const [label, r] of this.buttons()) if (inR(r, p)) { this.press(label); return true; } return false; }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Two-player game (vs a bot, or two players on this device)
+// ---------------------------------------------------------------------------------------------------------------
+const TITLES = {normal: "Normal Chess", blitz: "Blitz 3+2", military: "Army Chess", army: "Military Chess", fullarmy: "Full Military"};
+class Game2 extends BoardScreen {
+  constructor(variant, elo, side) {               // side: 1 / -1 = you play that colour vs the bot, 0 = two players
+    super();
+    this.variant = variant; this.elo = elo; this.two = side === 0; this.human = side || 1;
+    this.army = variant === "army" || variant === "fullarmy";
+    this.board = new E.Board(E.boardVariant(variant)); this.board.history.push(this.board.key());
+    this.flip = side === -1;
+    this.sel = null; this.selMoves = []; this.last = null; this.legal = this.board.legal();
+    this.result = null; this.log = []; this.moves = [];
+    this.blitz = variant === "blitz"; this.clock = {1: 180, "-1": 180}; this.inc = 2; this.tick = performance.now();
+    this.cell = Math.min(Math.floor(BOARD_PX / this.board.cols), Math.floor(BOARD_PX / this.board.rows));
+    this.ox = 20 + (BOARD_PX - this.cell * this.board.cols) / 2; this.oy = 20 + (BOARD_PX - this.cell * this.board.rows) / 2;
+    this.title = TITLES[variant]; this.engine = new Engine(); this.thinking = false;
+    this.review = null; this.showReview = false; this.savedId = null;
+  }
+  leave() { this.engine.cancel(); if (this.review) this.review.stop(); }
+  back() { setScreen(new Menu()); }
+  sqToXy(i) {
+    const b = this.board, r = Math.floor(i / b.cols), c = i % b.cols;
+    return this.flip ? [this.ox + (b.cols - 1 - c) * this.cell, this.oy + r * this.cell] : [this.ox + c * this.cell, this.oy + (b.rows - 1 - r) * this.cell];
+  }
+  center(i) { const [x, y] = this.sqToXy(i); return [x + this.cell / 2, y + this.cell / 2]; }
+  posToSq(p) {
+    const b = this.board, x = p.x - this.ox, y = p.y - this.oy;
+    if (!(x >= 0 && x < this.cell * b.cols && y >= 0 && y < this.cell * b.rows)) return null;
+    const c = Math.floor(x / this.cell), rr = Math.floor(y / this.cell);
+    return this.flip ? rr * b.cols + (b.cols - 1 - c) : (b.rows - 1 - rr) * b.cols + c;
+  }
+  kname(k) { return this.army ? E.ARMY_UNITS[k][0] : E.PIECE_NAME ? E.PIECE_NAME[k] : ["", "Pawn", "Knight", "Bishop", "Rook", "Queen", "King"][k]; }
+  img(p) {
+    const white = p > 0;
+    return pieceImg(Math.abs(p), white ? [246, 246, 240] : [28, 28, 30], white ? [40, 40, 40] : [210, 210, 205], this.cell, this.army ? E.ARMY_UNITS[Math.abs(p)][1] : "");
+  }
+  buildOptions(cands) {
+    let moves = [];
+    for (const m of cands) { if (m[2] === 4) for (const fl of [4, 6, 7, 8]) moves.push([m[0], m[1], fl]); else moves.push(m); }
+    const plain = new Set(moves.filter(m => m[2] === 0).map(m => m[1])), seen = new Set(), out = [];
+    for (const m of moves) {
+      if (m[2] >= 100 && this.board.sq[m[2] - 100] === 0) { if (plain.has(m[1]) || seen.has(m[1])) continue; seen.add(m[1]); }
+      out.push([this.optionLabel(m, moves), m]);
+    }
+    return out;
+  }
+  optionLabel(m, group) {
+    const [f, t, fl] = m, names = ["", "Pawn", "Knight", "Bishop", "Rook", "Queen", "King"];
+    if (E.PROMO_KIND[fl]) return "Promote to " + (this.army ? E.ARMY_UNITS[E.PROMO_KIND[fl]][0] : names[E.PROMO_KIND[fl]]);
+    if (fl === 5) return "Fire (stay in place)";
+    if (fl >= 100) return (t === f ? "Jump out and back, hitting " : "Double jump via ") + E.sqName(fl - 100, this.board.cols);
+    if (group.some(g => g[2] === 5)) return "Move and capture";
+    if (group.some(g => g[2] >= 100)) return "Single jump";
+    return "Move";
+  }
+  play(m) {
+    const b = this.board, mover = b.turn, [f, t, fl] = m, p = b.sq[f];
+    this.moves.push(m.slice());
+    const items = [], ghosts = [], shots = [], blasts = []; let span = 1;
+    if (fl !== 5) items.push([this.img(p), this.center(f), this.center(t), t, fl >= 100 ? this.center(fl - 100) : null]);
+    if (fl === 2) items.push([this.img(b.sq[f + 3]), this.center(f + 3), this.center(f + 1), f + 1]);
+    else if (fl === 3) items.push([this.img(b.sq[f - 4]), this.center(f - 4), this.center(f - 1), f - 1]);
+    let txt = E.moveText2(b, m, this.army);
+    const u = b.make(m), cap = u[2], extra = u[6] || [];
+    b.history.push(b.key());
+    if (fl === 5) { shots.push([this.center(f), this.center(t)]); ghosts.push([this.img(cap), this.center(t), 0.7]); }
+    else if (fl === 1) ghosts.push([this.img(cap), this.center(t - mover * b.cols)]);
+    else if (cap) ghosts.push([this.img(cap), this.center(t)]);
+    if (this.army && Math.abs(p) === QUEEN && cap && fl !== 5) { blasts.push(this.center(t)); span = 0.7; }
+    for (const [s2, v] of extra) {
+      let until = fl >= 100 ? 0.5 : 0.7;
+      if (fl === 9) { const spanT = Math.max(Math.abs(Math.floor(t / b.cols) - Math.floor(f / b.cols)), Math.abs(t % b.cols - f % b.cols), 1);
+        until = 0.9 * Math.max(Math.abs(Math.floor(s2 / b.cols) - Math.floor(f / b.cols)), Math.abs(s2 % b.cols - f % b.cols)) / spanT; }
+      ghosts.push([this.img(v), this.center(s2), until]);
+    }
+    this.startAnim(items, ghosts, shots, blasts, span);
+    if (this.blitz) this.clock[mover] += this.inc;
+    this.last = [f, t]; this.legal = b.legal(); this.cancel();
+    if (b.in_check() && this.legal.length) txt += "+"; else if (!this.legal.length && b.in_check()) txt += "#";
+    this.log.push(txt);
+    this.result = E.gameEnd2(b, this.legal);
+  }
+  myTurn() { return this.two || this.board.turn === this.human; }
+  click(p) {
+    if (this.reviewClick(p)) return;
+    if (this.buttonsClick(p)) return;
+    if (this.result || !this.myTurn() || this.thinking || this.animating()) return;
+    if (this.choice) { this.choiceClick(p); return; }
+    const i = this.posToSq(p);
+    if (i === null) return;
+    if (this.sel !== null) {
+      const cands = this.selMoves.filter(m => m[1] === i);
+      if (cands.length) { const opts = this.buildOptions(cands); if (opts.length === 1 && opts[0][1][0] !== opts[0][1][1]) this.play(opts[0][1]); else this.choice = opts; return; }
+    }
+    const side = this.two ? this.board.turn : this.human;
+    if (this.board.sq[i] * side > 0) { this.sel = i; this.selMoves = this.legal.filter(m => m[0] === i); } else this.cancel();
+  }
+  timeLimit() { let tl = E.LEVELS[this.elo][3]; if (this.blitz) tl = Math.min(tl, Math.max(0.15, this.clock[-this.human] / 30 + this.inc * 0.5)); return tl; }
+  update() {
+    const t = performance.now(), dt = (t - this.tick) / 1000; this.tick = t;
+    const busy = this.animating();
+    if (this.result) return;
+    const turn = this.board.turn;
+    if (this.blitz && !busy) {
+      this.clock[turn] -= dt;
+      if (this.clock[turn] <= 0) { this.clock[turn] = 0; const loser = turn === 1 ? "White" : "Black"; this.result = loser + " ran out of time - " + (turn === 1 ? "Black" : "White") + " wins!"; return; }
+    }
+    if (busy || this.two) return;
+    if (turn !== this.human && !this.thinking) {
+      this.thinking = true; const started = performance.now(), b = this.board, legal = this.legal;
+      this.engine.run({cmd: "bot", state: stateOf(b, this.variant), elo: this.elo, tlimit: this.timeLimit()}, d => {
+        const go = () => {
+          if (screen !== this || this.board !== b || this.result) return;
+          this.thinking = false;
+          let mv = d.move ? legal.find(x => E.sameMove(x, d.move)) : null;
+          if (!mv) mv = E.choice(legal);
+          this.play(mv);
+        };
+        setTimeout(go, Math.max(0, 300 - (performance.now() - started)));
+      });
+    }
+  }
+  resign() { if (!this.result) this.result = this.two ? (this.board.turn === 1 ? "White" : "Black") + " resigned" : "You resigned"; }
+  // review + save
+  names() { if (this.two) return ["White", "Black"]; const bot = "Bot " + this.elo; return this.human === 1 ? [myName(), bot] : [bot, myName()]; }
+  record() {
+    const [w, bl] = this.names();
+    const rec = {version: 2, kind: 2, date: dateStr(), variant: this.variant, white: w, black: bl, result: this.result || "",
+                 moves: this.moves.map(m => m.slice()), texts: this.log.slice(0, this.moves.length), analysis: null};
+    if (this.review && this.review.finished) rec.analysis = this.review.results.slice();
+    return rec;
+  }
+  reviewButtons() {
+    if (!(this.result && !this.anim && this.moves.length)) return [];
+    const save = this.savedId ? "Rename" : "Save";
+    if (this.showReview) return [["Close review", R(20 + BOARD_PX - 170, 20 + BOARD_PX - 54, 150, 40)], [save, R(40, 20 + BOARD_PX - 54, 150, 40)]];
+    return [["Review", R(20 + BOARD_PX / 2 - 170, 20 + BOARD_PX / 2 + 66, 160, 42)], [save, R(20 + BOARD_PX / 2 + 10, 20 + BOARD_PX / 2 + 66, 160, 42)]];
+  }
+  reviewClick(p) {
+    for (const [label, r] of this.reviewButtons()) if (inR(r, p)) {
+      if (label === "Review") { if (!this.review) this.review = new Review(this.variant, this.moves, this.log, this.names(), () => this.savedId); this.showReview = true; }
+      else if (label === "Close review") this.showReview = false;
+      else savePrompt(this);
+      return true;
+    }
+    if (this.showReview && this.review && this.review.click(p)) return true;
+    return false;
+  }
+  buttons() {
+    const r = [["Menu", R(760, 650, 205, 40)], ["Restart", R(975, 650, 205, 40)], ["Flip board", R(760, 700, 205, 40)], ["Resign", R(975, 700, 205, 40)]];
+    return r;
+  }
+  press(label) {
+    if (label === "Menu") this.back();
+    else if (label === "Restart") setScreen(new Game2(this.variant, this.elo, this.two ? 0 : (menuState.side === "random" ? E.choice([1, -1]) : this.human)));
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Resign") this.resign();
+  }
+  key(e) { if (e.key === "Escape") { if (this.choice) { this.cancel(); return true; } } return false; }
+  draw() {
+    const b = this.board, cell = this.cell;
+    this.animating();
+    const hidden = this.hidden(), kingSq = (b.in_check() && !this.result) ? b.kings[b.turn] : -1;
+    for (let i = 0; i < b.sq.length; i++) {
+      const [x, y] = this.sqToXy(i), r = Math.floor(i / b.cols), c = i % b.cols, col = (r + c) % 2 ? LIGHT : DARK;
+      ctx.fillStyle = col; ctx.fillRect(x, y, cell, cell);
+      if (this.last && this.last.includes(i)) { ctx.fillStyle = "rgb(205,210,100)"; ctx.fillRect(x, y, cell, cell); ctx.fillStyle = col; ctx.fillRect(x + 3, y + 3, cell - 6, cell - 6); }
+      if (i === kingSq) { ctx.lineWidth = 4; ctx.strokeStyle = "rgb(220,60,50)"; ctx.strokeRect(x + 2, y + 2, cell - 4, cell - 4); }
+      if (i === this.sel) { ctx.lineWidth = 4; ctx.strokeStyle = "rgb(250,230,90)"; ctx.strokeRect(x + 2, y + 2, cell - 4, cell - 4); }
+    }
+    this.drawMarks();
+    b.sq.forEach((p, i) => { if (p && !hidden.has(i)) { const [cx, cy] = this.center(i); drawImg(this.img(p), cx, cy, cell); } });
+    drawCooldowns(b.cd, i => this.center(i), cell, hidden);
+    drawMarkers(this.selMoves, i => this.center(i), cell, t => b.sq[t] !== 0, 100);
+    this.drawArrows(this.extraArrows ? this.extraArrows() : [], "rgba(80,140,230,0.7)");
+    for (let c = 0; c < b.cols; c++) { const col = this.flip ? b.cols - 1 - c : c; text(String.fromCharCode(97 + col), 18, this.ox + c * cell + cell - 12, this.oy + b.rows * cell - 16, "rgb(60,50,40)"); }
+    for (let r = 0; r < b.rows; r++) { const row = this.flip ? r : b.rows - 1 - r; text(row + 1, 18, this.ox + 3, this.oy + r * cell + 3, "rgb(60,50,40)"); }
+    this.drawAnim();
+    this.drawPanel();
+    this.drawChoice();
+    if (this.result && !this.anim) {
+      if (this.showReview && this.review) this.review.draw(); else overlay(this.result, "Restart for a rematch, or go back to the menu");
+      for (const [label, r] of this.reviewButtons()) button(r, label);
+    }
+  }
+  statusText() {
+    if (this.result) return "Game over";
+    if (this.two) return (this.board.turn === 1 ? "White" : "Black") + (this.board.in_check() ? " - check!" : " to move");
+    if (this.board.turn !== this.human) return "Bot thinking...";
+    return this.board.in_check() ? "Check! Your move" : "Your move";
+  }
+  drawPanel() {
+    const px = 760; this.panelBg();
+    text(this.title, 34, px, 22);
+    text(this.two ? "Two players - pass and play" : "Bot - Elo " + this.elo, 26, px, 62, MUTED);
+    const opp = -this.human, me = this.human;
+    if (this.blitz) {
+      const fmt = t => { t = Math.max(0, t); return t >= 10 ? Math.floor(t / 60) + ":" + String(Math.floor(t % 60)).padStart(2, "0") : Math.floor(t / 60) + ":" + (t % 60).toFixed(1).padStart(4, "0"); };
+      const [la, lb] = this.two ? [this.flip ? "White" : "Black", this.flip ? "Black" : "White"] : ["Bot", "You"];
+      const [sa, sb] = this.two ? (this.flip ? [1, -1] : [-1, 1]) : [opp, me];
+      text(la + " " + fmt(this.clock[sa]), 34, px, 100, this.board.turn === sa ? TEXT : MUTED);
+      text(lb + " " + fmt(this.clock[sb]), 34, px, 135, this.board.turn === sb ? TEXT : MUTED);
+    }
+    text(this.statusText(), 28, px, 185, ACCENT);
+    text(this.two ? "Both sides play on this device" : "You play " + (this.human === 1 ? "White" : "Black"), 22, px, 215, MUTED);
+    let y = 245;
+    if (this.army) y = drawLegend(px, y);
+    const rows = []; for (let i = 0; i < this.log.length; i += 2) rows.push(this.log.slice(i, i + 2));
+    const nShow = Math.max(1, Math.floor((640 - y) / 24)), start = Math.max(0, rows.length - nShow);
+    rows.slice(start).forEach((pair, k) => { text((start + k + 1) + ".", 24, px, y, MUTED); text(pair[0], 24, px + 50, y); if (pair[1]) text(pair[1], 24, px + 200, y); y += 24; });
+    for (const [label, r] of this.buttons()) button(r, label);
+  }
+}
+
+// the review panel over the board (2-player games)
+class Review {
+  constructor(variant, moves, texts, names, savedIdFn) {
+    this.moves = moves.map(m => m.slice()); this.texts = texts.slice(0, moves.length); this.names = names;
+    this.results = new Array(this.moves.length).fill(null); this.done = 0; this.finished = false; this.sel = null; this.savedIdFn = savedIdFn;
+    this.engine = new Engine();
+    this.engine.run({cmd: "review", variant, moves: this.moves}, d => {
+      if (d.done) { this.finished = true; const id = this.savedIdFn && this.savedIdFn(); if (id) updateSaved(id, {analysis: this.results.slice()}); }
+      else { this.results[d.i - 1] = d.r; this.done = d.i; }
+    });
+  }
+  stop() { if (!this.finished) this.engine.cancel(); }
+  counts(side) { const c = {}; for (const [n] of E.REVIEW_CATS) c[n] = 0; for (let i = side; i < this.results.length; i += 2) if (this.results[i]) c[this.results[i][0]]++; return c; }
+  rows() { return E.REVIEW_CATS.map(([n, col], k) => [n, col, R(40, 146 + k * 36, BOARD_PX - 40, 32)]); }
+  click(p) { if (!inR(R(20, 20, BOARD_PX, BOARD_PX), p)) return false; for (const [n, , r] of this.rows()) if (inR(r, p)) this.sel = this.sel === n ? null : n; return true; }
+  draw() {
+    const box = R(20, 20, BOARD_PX, BOARD_PX), cx = box.x + box.w / 2;
+    ctx.fillStyle = "rgb(24,22,20)"; ctx.fillRect(box.x, box.y, box.w, box.h); ctx.lineWidth = 2; ctx.strokeStyle = ACCENT; ctx.strokeRect(box.x, box.y, box.w, box.h);
+    text("Game Review", 40, cx, 52, TEXT, {center: true});
+    const n = this.moves.length;
+    if (!this.finished) {
+      rrect(R(60, 84, box.w - 80, 10), "rgb(60,57,54)", 5); rrect(R(60, 84, (box.w - 80) * this.done / Math.max(1, n), 10), ACCENT, 5);
+      text("Analyzing move " + Math.min(this.done + 1, n) + " of " + n + "...", 20, cx, 106, MUTED, {center: true});
+    } else text(n + " moves analyzed - click a row to see which moves", 20, cx, 92, MUTED, {center: true});
+    text("White: " + this.names[0], 24, box.x + 330, 122, TEXT, {center: true}); text("Black: " + this.names[1], 24, box.x + 560, 122, TEXT, {center: true});
+    const cw = this.counts(0), cb = this.counts(1);
+    for (const [name, col, r] of this.rows()) {
+      const sel = this.sel === name; rrect(r, sel ? "rgb(52,49,46)" : "rgb(34,32,30)", 6); if (sel) rrect(r, rgb(col), 6, 2);
+      circle(r.x + 20, r.y + r.h / 2, 9, rgb(col)); text(name, 26, r.x + 40, r.y + 6);
+      text(cw[name], 28, box.x + 330, r.y + r.h / 2, cw[name] ? rgb(col) : MUTED, {center: true}); text(cb[name], 28, box.x + 560, r.y + r.h / 2, cb[name] ? rgb(col) : MUTED, {center: true});
+    }
+    let y = 146 + E.REVIEW_CATS.length * 36 + 12;
+    if (!this.sel) { text("Brilliant: a good sacrifice   Great: the only good move   Book: a known opening move   Forced: the only legal move   Miss: a winning chance let go", 16, cx, y + 6, MUTED, {center: true}); return; }
+    text(this.sel + " moves", 26, 40, y, rgb(E.REVIEW_COLOR[this.sel])); y += 30;
+    for (const [side, x] of [[0, 40], [1, 40 + (box.w - 40) / 2]]) {
+      text(side === 0 ? "White" : "Black", 22, x, y, MUTED);
+      let yy = y + 24, shown = 0;
+      const items = this.results.map((r, i) => [i, r]).filter(([i, r]) => r && r[0] === this.sel && i % 2 === side);
+      for (const [i, r] of items) {
+        if (yy > box.y + box.h - 72) { text("+" + (items.length - shown) + " more", 18, x, yy, MUTED); break; }
+        let s = Math.floor(i / 2) + 1 + (side === 0 ? ". " : "... ") + (this.texts[i] || "?");
+        if (!E.GOOD_CATS.includes(r[0])) s += "  (best " + r[2] + ", -" + (r[1] / 100).toFixed(1) + ")";
+        text(s.slice(0, 40), 19, x, yy); yy += 21; shown++;
+      }
+      if (!items.length) text("none", 19, x, yy, MUTED);
+    }
+  }
+}
+
+function savePrompt(g) {                          // Save / Rename for a game or a replay on screen
+  const rec = g.record();
+  const cur = g.savedId ? (savedGames().find(x => x.id === g.savedId) || {}).title : null;
+  prompt.show(g.savedId ? "Rename saved game" : "Save game", cur || rec.title || autoTitle(rec), name => {
+    rec.title = name || autoTitle(rec);
+    if (g.savedId && savedGames().some(x => x.id === g.savedId)) updateSaved(g.savedId, {title: rec.title});
+    else g.savedId = saveRecord(rec);
+    if (g.onSaved) g.onSaved(rec);
+    toast("Saved to Saved games");
+  });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Four-player game (you vs bots)
+// ---------------------------------------------------------------------------------------------------------------
+class Game4 extends BoardScreen {
+  constructor(variant, elo, teams, seat) {
+    super();
+    this.variant = variant; this.elo = elo; this.teams = teams;
+    this.layout = variant === "4pmil" || variant === "4pfull" ? "military" : "standard";
+    this.army = variant === "4parmy" || variant === "4pfull";
+    this.rules = new E.Rules4(this.layout, this.army, teams, seat); this.human = seat; this.rot = seat;
+    this.N = this.rules.b.N; this.cell = Math.floor(BOARD_PX / this.N);
+    this.ox = 20 + (BOARD_PX - this.cell * this.N) / 2; this.oy = this.ox;
+    this.sel = null; this.selMoves = []; this.last = null; this.pauseUntil = 0; this.fade = {}; this.banner = null; this.savedId = null;
+    this.title = "4 Player" + (this.layout === "military" ? (this.army ? " Full Military" : " Army") : (this.army ? " Military" : "")) + (teams ? " 2v2" : "");
+  }
+  get b() { return this.rules.b; }
+  get result() { return this.rules.result; }
+  back() { setScreen(new Menu()); }
+  sqToXy(i) { let r = Math.floor(i / this.N), c = i % this.N; for (let k = 0; k < this.rot; k++) [r, c] = [c, this.N - 1 - r]; return [this.ox + c * this.cell, this.oy + (this.N - 1 - r) * this.cell]; }
+  center(i) { const [x, y] = this.sqToXy(i); return [x + this.cell / 2, y + this.cell / 2]; }
+  posToSq(p) {
+    const x = p.x - this.ox, y = p.y - this.oy;
+    if (!(x >= 0 && x < this.N * this.cell && y >= 0 && y < this.N * this.cell)) return null;
+    let r = this.N - 1 - Math.floor(y / this.cell), c = Math.floor(x / this.cell);
+    for (let k = 0; k < this.rot; k++) [r, c] = [this.N - 1 - c, r];
+    const i = r * this.N + c; return this.b.ok[i] ? i : null;
+  }
+  pieceColor(p) {
+    if (this.b.alive[p]) return PLAYER_COLORS[p];
+    const t0 = this.fade[p]; if (t0 === undefined) return DEAD;
+    const k = Math.min(8, Math.floor((performance.now() - t0) / 800 * 8)) / 8, a = PLAYER_COLORS[p];
+    return a.map((v, j) => Math.round(v + (DEAD[j] - v) * k));
+  }
+  img(x) { return pieceImg(E.kind(x), this.pieceColor(E.own(x)), [25, 25, 25], this.cell, this.army ? E.ARMY_UNITS[E.kind(x)][1] : ""); }
+  buildOptions(cands) {
+    let moves = [];
+    for (const m of cands) { if (m[2] === 1) for (const fl of [1, 4, 6, 7]) moves.push([m[0], m[1], fl]); else moves.push(m); }
+    const plain = new Set(moves.filter(m => m[2] === 0).map(m => m[1])), seen = new Set(), out = [];
+    for (const m of moves) {
+      if (m[2] >= 1000 && !this.b.sq[m[2] - 1000]) { if (plain.has(m[1]) || seen.has(m[1])) continue; seen.add(m[1]); }
+      out.push([this.optionLabel(m, moves), m]);
+    }
+    return out;
+  }
+  optionLabel(m, group) {
+    const [f, t, fl] = m, names = ["", "Pawn", "Knight", "Bishop", "Rook", "Queen", "King"];
+    if (E.PROMO4[fl]) return "Promote to " + (this.army ? E.ARMY_UNITS[E.PROMO4[fl]][0] : names[E.PROMO4[fl]]);
+    if (fl === 5) return "Fire (stay in place)";
+    if (fl >= 1000) return (t === f ? "Jump out and back, hitting " : "Double jump via ") + E.sqName(fl - 1000, this.N);
+    if (group.some(g => g[2] === 5)) return "Move and capture";
+    if (group.some(g => g[2] >= 1000)) return "Single jump";
+    return "Move";
+  }
+  play(m) {
+    const b = this.b, [f, t, fl] = m, pc = b.sq[f], p = b.turn;
+    const items = [], ghosts = [], shots = [], blasts = []; let span = 1;
+    if (fl !== 5) items.push([this.img(pc), this.center(f), this.center(t), t, fl >= 1000 ? this.center(fl - 1000) : null]);
+    if (fl === 2 || fl === 3) { const s = b.step[p], [rf, rt] = fl === 2 ? [f + 3 * s, f + s] : [f - 4 * s, f - s]; items.push([this.img(b.sq[rf]), this.center(rf), this.center(rt), rt]); }
+    const notesBefore = this.rules.notes.length;
+    const info = this.rules.play(m);
+    if (fl === 5) { shots.push([this.center(f), this.center(t)]); ghosts.push([this.img(info.cap), this.center(t), 0.7]); }
+    else if (info.cap) ghosts.push([this.img(info.cap), this.center(t)]);
+    if (this.army && E.kind(pc) === QUEEN && info.cap && fl !== 5) { blasts.push(this.center(t)); span = 0.7; }
+    for (const [s2, v] of info.extra) ghosts.push([this.img(v), this.center(s2), fl >= 1000 ? 0.5 : 0.7]);
+    this.startAnim(items, ghosts, shots, blasts, span);
+    this.last = [f, t]; this.cancel();
+    this.pauseUntil = performance.now() + (this.fast ? 30 : 150);
+    for (const [seat, note] of this.rules.notes.slice(notesBefore)) {
+      this.fade[seat] = performance.now(); this.banner = [note, performance.now() + (this.fast ? 600 : 2200)];
+      this.pauseUntil = Math.max(this.pauseUntil, performance.now() + (this.fast ? 200 : 1300));
+    }
+  }
+  click(p) {
+    if (this.result && !this.anim) for (const [label, r] of this.reviewButtons()) if (inR(r, p)) { savePrompt(this); return; }
+    if (this.buttonsClick(p)) return;
+    const b = this.b, h = this.human;
+    if (this.result || b.turn !== h || !b.alive[h] || this.animating()) return;
+    if (this.choice) { this.choiceClick(p); return; }
+    const i = this.posToSq(p);
+    if (i === null) return;
+    if (this.sel !== null) {
+      const cands = this.selMoves.filter(m => m[1] === i);
+      if (cands.length) { const opts = this.buildOptions(cands); if (opts.length === 1 && opts[0][1][0] !== opts[0][1][1]) this.play(opts[0][1]); else this.choice = opts; return; }
+    }
+    const x = b.sq[i];
+    if (x && E.own(x) === h) { this.sel = i; this.selMoves = this.rules.legal.filter(m => m[0] === i); } else this.cancel();
+  }
+  update() {
+    this.animating();
+    if (this.result) return;
+    if ((this.b.turn === this.human && this.b.alive[this.human]) || this.anim || performance.now() < this.pauseUntil) return;
+    this.play(E.bot4Move(this.b, this.b.turn, this.elo, this.rules.legal));
+  }
+  reviewButtons() { return this.result && !this.anim && this.rules.events.length ? [[this.savedId ? "Rename" : "Save", R(20 + BOARD_PX / 2 - 80, 20 + BOARD_PX / 2 + 66, 160, 42)]] : []; }
+  record() {
+    const names = [0, 1, 2, 3].map(p => p === this.human ? myName() : E.PLAYER_NAMES[p] + " bot");
+    return {version: 2, kind: 4, date: dateStr(), variant: this.variant, teams: this.teams, names, elo: this.elo,
+            events: this.rules.events.slice(), result: this.rules.result_neutral || this.rules.result || ""};
+  }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], ["Restart", R(975, 650, 205, 40)], ["Resign", R(760, 700, 205, 40)], [this.fast ? "Speed: 4x" : "Speed: 1x", R(975, 700, 205, 40)]]; }
+  press(label) {
+    if (label === "Menu") this.back();
+    else if (label === "Restart") setScreen(new Game4(this.variant, this.elo, this.teams, menuState.side4 === "random" ? Math.floor(Math.random() * 4) : 0));
+    else if (label === "Resign") this.rules.resignSeat(this.human);
+    else if (label.startsWith("Speed")) this.fast = !this.fast;
+  }
+  playerName(p) { return p === this.human ? "You" : E.PLAYER_NAMES[p]; }
+  seatLabel(p) { const ally = this.teams && p === (this.human + 2) % 4; return this.playerName(p) + (ally ? " (ally)" : "") + (this.b.alive[p] ? "" : " (out)"); }
+  draw() {
+    const b = this.b, cell = this.cell, N = this.N;
+    this.animating();
+    const hidden = this.hidden();
+    for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) {
+      const i = r * N + c; if (!b.ok[i]) continue;
+      const [x, y] = this.sqToXy(i); ctx.fillStyle = (r + c) % 2 ? LIGHT : DARK; ctx.fillRect(x, y, cell, cell);
+      if (this.last && this.last.includes(i)) { ctx.lineWidth = 3; ctx.strokeStyle = "rgb(205,210,100)"; ctx.strokeRect(x + 1.5, y + 1.5, cell - 3, cell - 3); }
+      if (i === this.sel) { ctx.lineWidth = 3; ctx.strokeStyle = "rgb(250,230,90)"; ctx.strokeRect(x + 1.5, y + 1.5, cell - 3, cell - 3); }
+    }
+    for (let p = 0; p < 4; p++) if (b.alive[p] && b.in_check(p)) { const [x, y] = this.sqToXy(b.kings[p]); ctx.lineWidth = 4; ctx.strokeStyle = "rgb(230,40,40)"; ctx.strokeRect(x + 2, y + 2, cell - 4, cell - 4); }
+    this.drawMarks();
+    b.sq.forEach((x, i) => { if (x && !hidden.has(i)) { const [cx, cy] = this.center(i); drawImg(this.img(x), cx, cy, cell); } });
+    drawCooldowns(b.cd, i => this.center(i), cell, hidden);
+    drawMarkers(this.selMoves, i => this.center(i), cell, t => !!b.sq[t], 1000);
+    this.drawArrows();
+    this.drawAnim();
+    if (this.banner && performance.now() < this.banner[1]) { rrect(R(20 + (BOARD_PX - 520) / 2, 20 + BOARD_PX / 2 - 22, 520, 44), "rgba(20,20,20,0.86)", 10); text(this.banner[0], 30, 20 + BOARD_PX / 2, 20 + BOARD_PX / 2, TEXT, {center: true}); }
+    this.drawPanel();
+    this.drawChoice();
+    if (this.result && !this.anim) { overlay(this.result, this.hint || "Restart for a rematch, or go back to the menu"); for (const [l, r] of this.reviewButtons()) button(r, l); }
+  }
+  subtitle() { return (this.teams ? "Teams 2v2" : "Free-for-all") + " - Bots Elo ~" + this.elo; }
+  drawPanel() {
+    const px = 760; this.panelBg();
+    text(this.title, this.title.length < 16 ? 34 : this.title.length < 20 ? 28 : 24, px, 24);
+    text(this.subtitle(), 20, px, 58, MUTED);
+    let y = 92;
+    for (let p = 0; p < 4; p++) {
+      circle(px + 8, y + 10, 8, rgb(this.b.alive[p] ? PLAYER_COLORS[p] : DEAD));
+      const col = this.b.turn === p && !this.result ? TEXT : MUTED, lab = this.seatLabel(p);
+      text(lab, lab.length < 15 ? 28 : 22, px + 26, y, col); text(this.b.score[p], 28, WIN_W - 30, y, col, {right: true}); y += 30;
+    }
+    const h = this.human;
+    text(this.result ? "Game over" : (this.b.turn === h && this.b.alive[h] ? "Your move" : E.PLAYER_NAMES[this.b.turn] + " to move"), 28, px, y + 6, ACCENT);
+    y += 40;
+    if (this.teams) { text("Team score  " + this.rules.teamScore(0) + " - " + this.rules.teamScore(1), 22, px, y - 4); y += 22; }
+    if (this.army) y = drawLegend(px, y);
+    this.drawLog(px, y);
+    for (const [label, r] of this.buttons()) button(r, label);
+  }
+  drawLog(px, y, bottom = 640) {
+    const n = Math.max(1, Math.floor((bottom - y) / 21));
+    for (const l of this.rules.log.slice(-n)) { text(l, 21, px, y, l.includes("checkmated") ? TEXT : MUTED); y += 21; }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Replays
+// ---------------------------------------------------------------------------------------------------------------
+const NAV = [["|<", R(760, 596, 100, 40)], ["<", R(867, 596, 100, 40)], [">", R(974, 596, 100, 40)], [">|", R(1081, 596, 99, 40)]];
+class Replay2 extends Game2 {
+  constructor(rec, back) {
+    super(rec.variant, E.ELOS[0], 1);
+    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.all = rec.moves.map(m => m.slice());
+    this.texts = rec.texts || this.notation(); this.idx = 0; this.scroll = 0; this.title = rec.title || "Replay - " + TITLES[rec.variant];
+    this.analysis = rec.analysis && rec.analysis.length === this.all.length ? rec.analysis : null;
+    if (!this.analysis && this.all.length) {             // not analysed yet: do it now (the ratings fill in as you look)
+      this.analysis = new Array(this.all.length).fill(null); this.done = 0;
+      this.anEngine = new Engine();
+      this.anEngine.run({cmd: "review", variant: rec.variant, moves: this.all}, d => {
+        if (d.done) { this.done = -1; if (this.savedId) updateSaved(this.savedId, {analysis: this.analysis.slice()}); }
+        else { this.analysis[d.i - 1] = d.r; this.done = d.i; }
+      });
+    }
+    this.goto(0);
+  }
+  leave() {}                                    // the analysis keeps running so it can be saved
+  back() { setScreen(this.backTo ? this.backTo() : new SavedList()); }
+  notation() { const b = new E.Board(E.boardVariant(this.rec.variant)), out = []; for (const m of this.all) { out.push(E.fmtMove(b, m)); b.make(m); } return out; }
+  boardAt(k) { const b = new E.Board(E.boardVariant(this.rec.variant)); for (const m of this.all.slice(0, k)) { b.make(m); b.history.push(b.key()); } return b; }
+  goto(k) {
+    this.idx = Math.max(0, Math.min(this.all.length, k)); this.board = this.boardAt(this.idx); this.legal = []; this.cancel(); this.anim = null;
+    this.last = this.idx ? this.all[this.idx - 1].slice(0, 2) : null; this.arrows = [];
+    const row = Math.floor((this.idx - 1) / 2), fit = Math.floor((586 - 48) / 24);
+    if (row < this.scroll) this.scroll = Math.max(0, row); else if (row >= this.scroll + fit) this.scroll = row - fit + 1;
+  }
+  current() { return this.idx > 0 ? this.analysis && this.analysis[this.idx - 1] : null; }
+  record() { const r = Object.assign({}, this.rec); if (this.done === -1 || (this.analysis && this.analysis.every(Boolean))) r.analysis = this.analysis.slice(); return r; }
+  onSaved(rec) { this.rec = Object.assign({}, rec, {id: this.savedId}); this.title = rec.title; }
+  update() {}
+  extraArrows() { const a = this.current(); return settings.replay_arrows && a && !E.GOOD_CATS.includes(a[0]) && a[3] ? [a[3].slice(0, 2)] : []; }
+  key(e) {
+    const k = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2}[e.key];
+    if (k) { this.goto(this.idx + k); return true; }
+    if (e.key === "Home") { this.goto(0); return true; }
+    if (e.key === "End") { this.goto(this.all.length); return true; }
+    return false;
+  }
+  wheel(dy) { const rows = Math.ceil(this.all.length / 2), fit = Math.floor((586 - 48) / 24); this.scroll = Math.max(0, Math.min(Math.max(0, rows - fit), this.scroll - dy)); }
+  listRects() {
+    const out = [], fit = Math.floor((586 - 48) / 24), n = this.all.length;
+    for (let i = this.scroll; i < Math.min(Math.ceil(n / 2), this.scroll + fit); i++) { const y = 48 + (i - this.scroll) * 24; out.push([i, R(1030, y, 78, 24), 2 * i + 1 < n ? R(1110, y, 80, 24) : null]); }
+    return out;
+  }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], ["Flip board", R(975, 650, 205, 40)], [this.savedId ? "Rename" : "Save", R(760, 700, 205, 40)], ["Analyze", R(975, 700, 205, 40)]].concat(NAV); }
+  press(label) {
+    const jumps = {"|<": 0, "<": this.idx - 1, ">": this.idx + 1, ">|": this.all.length};
+    if (label in jumps) this.goto(jumps[label]);
+    else if (label === "Menu") this.back();
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Save" || label === "Rename") savePrompt(this);
+    else if (label === "Analyze") { const me = this; setScreen(new Analysis(this.rec.variant, this.board, () => me)); }
+  }
+  click(p) {
+    if (this.buttonsClick(p)) return;
+    if (inR(R(760, 240, 108, 26), p)) { settings.replay_arrows = !settings.replay_arrows; saveSettings(); return; }
+    if (inR(R(874, 240, 108, 26), p)) { settings.replay_icons = !settings.replay_icons; saveSettings(); return; }
+    for (const [i, w, b] of this.listRects()) { if (inR(w, p)) return this.goto(2 * i + 1); if (b && inR(b, p)) return this.goto(2 * i + 2); }
+  }
+  draw() {
+    super.draw();
+    const a = this.current();
+    if (a && settings.replay_icons) { const [x, y] = this.sqToXy(this.all[this.idx - 1][1]); drawBadge(a[0], x + this.cell - this.cell / 6, y + this.cell / 6, Math.max(9, this.cell / 6)); }
+  }
+  drawPanel() {
+    const px = 760, right = 982, rec = this.rec; this.panelBg(); line(990, 12, 990, 584, "rgb(70,66,62)", 1);
+    const t = this.title.length <= 20 ? this.title : this.title.slice(0, 19) + ".";
+    text(t, t.length < 17 ? 28 : 24, px, 14);
+    text("White: " + (rec.white || "?"), 20, px, 44); text("Black: " + (rec.black || "?"), 20, px, 64);
+    text((rec.result || "").slice(0, 28), 18, px, 86, MUTED);
+    if (this.done >= 0 && this.done !== undefined && this.analysis && this.analysis.some(x => !x)) text("Analyzing " + this.done + "/" + this.all.length, 18, px, 104, ACCENT);
+    else text(rec.date || "", 18, px, 104, MUTED);
+    const a = this.current();
+    let ev = 0; if (a && a.length > 4) ev = (this.idx - 1) % 2 === 0 ? a[4] : -a[4];
+    const frac = 0.5 + Math.max(-1000, Math.min(1000, ev)) / 2000;
+    rrect(R(px, 128, 170, 14), "rgb(30,30,30)", 4); rrect(R(px, 128, 170 * frac, 14), "rgb(240,240,235)", 4);
+    text(this.idx ? (Math.abs(ev) >= CLAMP ? (ev > 0 ? "+M" : "-M") : (ev >= 0 ? "+" : "") + (ev / 100).toFixed(1)) : "0.0", 18, right, 127, MUTED, {right: true});
+    if (!this.idx) text("Start - press > or Right", 20, px, 152, MUTED);
+    else {
+      text(Math.floor((this.idx + 1) / 2) + (this.idx % 2 ? ". " : "... ") + (this.texts[this.idx - 1] || ""), 24, px, 152);
+      if (a) { drawBadge(a[0], px + 11, 189, 11); text(a[0], 26, px + 28, 179, rgb(E.REVIEW_COLOR[a[0]])); if (!E.GOOD_CATS.includes(a[0])) text("best was " + a[2] + " (-" + (a[1] / 100).toFixed(1) + ")", 18, px, 208, MUTED); }
+    }
+    for (const [r, lab, on] of [[R(760, 240, 108, 26), "Arrows", settings.replay_arrows], [R(874, 240, 108, 26), "Icons", settings.replay_icons]]) {
+      rrect(r, on ? ACCENT : "rgb(68,64,60)", 6); text(lab + ": " + (on ? "on" : "off"), 20, r.x + r.w / 2, r.y + r.h / 2, TEXT, {center: true});
+    }
+    text("White", 20, 912, 276, MUTED, {right: true}); text("Black", 20, right, 276, MUTED, {right: true});
+    E.REVIEW_CATS.forEach(([name, col], k) => {
+      const ry = 302 + k * 30;
+      let cw = 0, cb = 0; (this.analysis || []).forEach((r, i) => { if (r && r[0] === name) { if (i % 2) cb++; else cw++; } });
+      drawBadge(name, px + 11, ry + 11, 11); text(name, 24, px + 28, ry + 2);
+      text(cw, 26, 900, ry + 1, cw ? rgb(col) : MUTED, {right: true}); text(cb, 26, right - 8, ry + 1, cb ? rgb(col) : MUTED, {right: true});
+    });
+    text("Moves", 24, 1000, 16);
+    for (const [i, w, b] of this.listRects()) {
+      text((i + 1) + ".", 20, 1000, w.y + 3, MUTED);
+      for (const [k, r] of [[2 * i + 1, w], [2 * i + 2, b]]) {
+        if (!r) continue;
+        if (k === this.idx) rrect(r, "rgb(70,66,60)", 4);
+        const an = this.analysis && this.analysis[k - 1];
+        if (an && settings.replay_icons) circle(r.x + 7, r.y + r.h / 2, 6, rgb(E.REVIEW_COLOR[an[0]]));
+        text((this.texts[k - 1] || "").slice(0, 9), 20, r.x + 16, r.y + 3);
+      }
+    }
+    for (const [label, r] of this.buttons()) button(r, label);
+  }
+}
+
+class Replay4 extends Game4 {
+  constructor(rec, back) {
+    const seat = 0;
+    super(rec.variant, rec.elo || 900, !!rec.teams, seat);
+    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.human = -1; this.rot = 0;
+    this.events = rec.events.filter(e => Array.isArray(e) && e.length); this.names = rec.names || ["Red", "Blue", "Yellow", "Green"];
+    this.title = (rec.title || "Replay - 4 Player").slice(0, 22); this.goto(0);
+  }
+  back() { setScreen(this.backTo ? this.backTo() : new SavedList()); }
+  goto(k) {
+    this.idx = Math.max(0, Math.min(this.events.length, k));
+    this.rules = new E.Rules4(this.layout, this.army, this.teams, -1);
+    for (const ev of this.events.slice(0, this.idx)) { if (ev[0] === "m") this.rules.play(ev[2]); else if (ev[0] === "r") this.rules.resignSeat(ev[1]); }
+    if (this.rules.result_neutral) this.rules.result = this.rules.result_neutral;
+    this.fade = {}; this.anim = null; this.banner = null; this.last = null; this.cancel();
+    const last = this.events[this.idx - 1]; if (last && last[0] === "m") this.last = last[2].slice(0, 2);
+  }
+  update() {}
+  click(p) { if (this.result && !this.anim) for (const [, r] of this.reviewButtons()) if (inR(r, p)) { savePrompt(this); return; } this.buttonsClick(p); }
+  record() { return Object.assign({}, this.rec); }
+  onSaved(rec) { this.rec = Object.assign({}, rec, {id: this.savedId}); this.title = rec.title.slice(0, 22); }
+  reviewButtons() { return []; }
+  playerName(p) { return this.names[p] || E.PLAYER_NAMES[p] + " bot"; }
+  seatLabel(p) { return this.playerName(p) + (this.b.alive[p] ? "" : " (out)"); }
+  subtitle() { return "Move " + this.idx + " of " + this.events.length + "  -  " + (this.rec.date || ""); }
+  key(e) {
+    const k = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -4, ArrowDown: 4}[e.key];
+    if (k) { this.goto(this.idx + k); return true; }
+    if (e.key === "Home") { this.goto(0); return true; }
+    if (e.key === "End") { this.goto(this.events.length); return true; }
+    return false;
+  }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], [this.savedId ? "Rename" : "Save", R(975, 650, 205, 40)]].concat(NAV); }
+  press(label) {
+    const jumps = {"|<": 0, "<": this.idx - 1, ">": this.idx + 1, ">|": this.events.length};
+    if (label in jumps) this.goto(jumps[label]); else if (label === "Menu") this.back(); else savePrompt(this);
+  }
+  drawLog(px, y) { super.drawLog(px, y, 590); }
+  draw() { this.hint = "Replay - use the buttons or the arrow keys"; super.draw(); }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Analysis board
+// ---------------------------------------------------------------------------------------------------------------
+class Analysis extends Game2 {
+  constructor(variant, board, returnTo) {
+    super(variant.startsWith("4p") ? "normal" : variant, E.ELOS[0], 1);
+    this.two = true; this.returnTo = returnTo; this.title = "Analysis board";
+    this.edit = false; this.tool = null; this.editSide = 1; this.message = ""; this.undoStack = []; this.redoStack = []; this.showArrow = true;
+    this.over = null; this.eval = null; this.anEngine = new Engine();
+    if (board) { const b = board.copy(); b.history = [b.key()]; this.board = b; }
+    this.afterChange();
+  }
+  leave() { this.anEngine.cancel(); }
+  back() { setScreen(this.returnTo ? this.returnTo() : new Menu()); }
+  afterChange() {
+    const b = this.board; this.legal = b.legal(); this.cancel(); this.anim = null; this.result = null;
+    this.over = this.legal.length ? null : (b.in_check() ? "Checkmate - " + (b.turn === 1 ? "Black" : "White") + " wins" : "Stalemate");
+    this.startEval();
+  }
+  snapshot() { const b = this.board.copy(); b.history = this.board.history.slice(); return [b, this.log.slice(), this.last, this.moves.slice()]; }
+  restore(s) { [this.board, this.log, this.last, this.moves] = s; this.afterChange(); }
+  play(m) { this.undoStack.push(this.snapshot()); this.redoStack = []; super.play(m); this.over = this.result; this.result = null; this.legal = this.board.legal(); this.startEval(); }
+  undo() { if (this.undoStack.length) { this.redoStack.push(this.snapshot()); this.restore(this.undoStack.pop()); } }
+  redo() { if (this.redoStack.length) { this.undoStack.push(this.snapshot()); this.restore(this.redoStack.pop()); } }
+  reviewButtons() { return []; }
+  update() { this.animating(); }
+  startEval() {
+    this.eval = {depth: 0, lines: [], turn: this.board.turn};
+    if (!this.legal.length || this.edit) { this.anEngine.cancel(); return; }
+    this.anEngine.run({cmd: "analyse", state: stateOf(this.board, this.variant), time: 6, maxDepth: 4}, d => { if (d.lines) this.eval = d; });
+  }
+  scoreText(s) { if (Math.abs(s) > MATE - 1000) { const n = Math.max(1, Math.floor((MATE - Math.abs(s) + 1) / 2)); return (s > 0 ? "M" : "-M") + n; } return (s >= 0 ? "+" : "") + (s / 100).toFixed(1); }
+  whiteScore() {
+    if (this.over) return this.over.startsWith("Checkmate") ? (this.over.includes("White wins") ? MATE : -MATE) : 0;
+    const e = this.eval; if (!e || !e.lines.length) return null; return e.lines[0][1] * e.turn;
+  }
+  palette() {
+    const out = [], C = 58, pal = [KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN];
+    [1, -1].forEach((color, row) => pal.forEach((k, i) => out.push([color * k, R(760 + i * (C + 4), 250 + row * (C + 6), C, C)])));
+    out.push([0, R(760 + 6 * (C + 4), 250, 50, 2 * C + 6)]);
+    return out;
+  }
+  finishEdit() {
+    const b = this.board, sq = b.sq, kings = {1: [], "-1": []};
+    sq.forEach((p, i) => { if (p === KING) kings[1].push(i); if (p === -KING) kings[-1].push(i); });
+    if (kings[1].length !== 1 || kings[-1].length !== 1) { this.message = "Each side needs exactly one king."; return; }
+    if (sq.some((p, i) => Math.abs(p) === PAWN && [0, b.rows - 1].includes(Math.floor(i / b.cols)))) { this.message = "Pawns can't stand on the first or last rank."; return; }
+    b.kings = {1: kings[1][0], "-1": kings[-1][0]}; b.turn = this.editSide;
+    if (b.attacked(b.kings[-b.turn], b.turn)) { this.message = "The side that isn't moving is in check - that can't happen."; return; }
+    let castle = "";
+    if (!b.military) for (const [color, home, kr, qr, kc, qc] of [[1, 4, 7, 0, "K", "Q"], [-1, 60, 63, 56, "k", "q"]])
+      if (sq[home] === color * KING) castle += (sq[kr] === color * ROOK ? kc : "") + (sq[qr] === color * ROOK ? qc : "");
+    b.castle = castle; b.ep = -1; b.halfmove = 0; b.cd = {}; b.history = [b.key()];
+    this.edit = false; this.message = ""; this.undoStack = []; this.redoStack = []; this.log = []; this.moves = []; this.last = null;
+    this.afterChange();
+  }
+  click(p) {
+    if (this.buttonsClick(p)) return;
+    if (this.edit) {
+      for (const [v, r] of this.palette()) if (inR(r, p)) { this.tool = v; return; }
+      const i = this.posToSq(p);
+      if (i !== null && this.tool !== null) { if (Math.abs(this.tool) === KING) this.board.sq.forEach((x, j) => { if (x === this.tool) this.board.sq[j] = 0; }); this.board.sq[i] = this.tool; }
+      return;
+    }
+    if (this.over) return;
+    super.click(p);
+  }
+  key(e) { if (e.key === "ArrowLeft") { this.undo(); return true; } if (e.key === "ArrowRight") { this.redo(); return true; } return super.key(e); }
+  buttons() {
+    if (this.edit) return [["Start position", R(760, 400, 205, 40)], ["Empty board", R(975, 400, 205, 40)],
+      [this.editSide === 1 ? "White to move" : "Black to move", R(760, 450, 205, 40)], ["Done", R(975, 450, 205, 40)],
+      ["Menu", R(760, 700, 205, 40)], ["Flip board", R(975, 700, 205, 40)]];
+    return [["Undo", R(760, 596, 205, 40)], ["Redo", R(975, 596, 205, 40)], ["Edit position", R(760, 650, 205, 40)], ["Flip board", R(975, 650, 205, 40)],
+      ["Menu", R(760, 700, 205, 40)], [this.showArrow ? "Arrow: on" : "Arrow: off", R(975, 700, 205, 40)]];
+  }
+  press(label) {
+    if (label === "Undo") this.undo(); else if (label === "Redo") this.redo();
+    else if (label === "Edit position") { this.edit = true; this.tool = null; this.editSide = this.board.turn; this.message = "Pick a piece, then click squares."; this.cancel(); this.anEngine.cancel(); this.eval = null; }
+    else if (label === "Start position" || label === "Empty board") { this.board = new E.Board(E.boardVariant(this.variant)); if (label === "Empty board") this.board.sq.fill(0); this.editSide = 1; this.last = null; }
+    else if (label === "White to move" || label === "Black to move") this.editSide = -this.editSide;
+    else if (label === "Done") this.finishEdit();
+    else if (label.startsWith("Arrow")) this.showArrow = !this.showArrow;
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Menu") this.back();
+  }
+  extraArrows() { const e = this.eval; return this.showArrow && !this.edit && !this.over && e && e.lines.length ? [e.lines[0][0].slice(0, 2)] : []; }
+  draw() {
+    super.draw();
+    if (this.edit && this.tool !== null && this.posToSq(mouse) !== null) {
+      if (this.tool) drawImg(this.img(this.tool), mouse.x, mouse.y, this.cell, 0.6);
+      else { line(mouse.x - 12, mouse.y - 12, mouse.x + 12, mouse.y + 12, ERR, 4); line(mouse.x - 12, mouse.y + 12, mouse.x + 12, mouse.y - 12, ERR, 4); }
+    }
+  }
+  drawPanel() {
+    const px = 760; this.panelBg();
+    text(this.title, 32, px, 14); text(TITLES[this.variant] + (this.edit ? "  -  editing" : ""), 22, px, 50, MUTED);
+    const ws = this.whiteScore(), bar = R(px, 80, 420, 26);
+    rrect(bar, "rgb(30,30,30)", 6);
+    if (ws !== null) {
+      const v = Math.abs(ws) < MATE - 1000 ? ws : (ws > 0 ? 1000 : -1000), frac = 0.5 + Math.max(-1000, Math.min(1000, v)) / 2000;
+      rrect(R(bar.x, bar.y, bar.w * frac, bar.h), "rgb(240,240,235)", 6);
+      if (ws >= 0) text(this.scoreText(ws), 22, bar.x + 8, bar.y + 4, "rgb(30,30,30)"); else text(this.scoreText(ws), 22, bar.x + bar.w - 8, bar.y + 4, "rgb(235,235,230)", {right: true});
+    }
+    line(bar.x + bar.w / 2, bar.y - 3, bar.x + bar.w / 2, bar.y + bar.h + 3, ACCENT, 1);
+    const b = this.board;
+    if (this.edit) {
+      text(this.message, 18, px, 120, /n't|needs/.test(this.message) ? ERR : MUTED);
+      text("Pieces", 22, px, 222, MUTED);
+      for (const [v, r] of this.palette()) { rrect(r, this.tool === v ? ACCENT : "rgb(60,57,54)", 8); if (v) drawImg(this.img(v), r.x + r.w / 2, r.y + r.h / 2, r.w - 6); else text("Erase", 18, r.x + r.w / 2, r.y + r.h / 2, TEXT, {center: true}); }
+    } else {
+      text(this.over || (b.turn === 1 ? "White" : "Black") + " to move" + (b.in_check() ? " - check!" : ""), 26, px, 118, ACCENT);
+      const e = this.eval;
+      if (e && e.lines.length) {
+        text("Best moves (depth " + e.depth + ")", 20, px, 152, MUTED);
+        e.lines.forEach(([m, sc, t], k) => { text((k + 1) + ". " + t, 24, px, 176 + k * 28); text(this.scoreText(sc * e.turn), 24, px + 300, 176 + k * 28, k ? MUTED : TEXT); });
+      } else if (!this.over) text("Thinking...", 20, px, 152, MUTED);
+      text("Moves", 20, px, 268, MUTED);
+      const rows = []; for (let i = 0; i < this.log.length; i += 2) rows.push(this.log.slice(i, i + 2));
+      let y = 292; const n = Math.max(1, Math.floor((586 - y) / 22)), start = Math.max(0, rows.length - n);
+      rows.slice(start).forEach((pair, k) => { text((start + k + 1) + ".", 22, px, y, MUTED); text(pair[0], 22, px + 50, y); if (pair[1]) text(pair[1], 22, px + 200, y); y += 22; });
+      if (!this.log.length) text("Make moves for either side, or press Edit position.", 18, px, y, MUTED);
+    }
+    for (const [label, r] of this.buttons()) button(r, label, label.startsWith("Arrow") && this.showArrow);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Saved games list
+// ---------------------------------------------------------------------------------------------------------------
+class SavedList {
+  constructor() { this.menuLike = true; this.page = 0; this.confirm = null; this.games = savedGames().slice().reverse(); }
+  back() { setScreen(new Menu()); }
+  rows() {
+    return this.games.slice(this.page * 9, this.page * 9 + 9).map((g, k) => { const y = 120 + k * 54; return [g, R(80, y, 560, 46), R(650, y + 6, 115, 34), R(775, y + 6, 115, 34)]; });
+  }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    const pages = Math.max(1, Math.ceil(this.games.length / 9));
+    if (inR(R(560, 680, 160, 50), p) && this.page > 0) this.page--;
+    else if (inR(R(740, 680, 160, 50), p) && this.page < pages - 1) this.page++;
+    for (const [g, row, ren, del] of this.rows()) {
+      if (inR(ren, p)) { this.confirm = null; prompt.show("Rename saved game", g.title || autoTitle(g), name => { updateSaved(g.id, {title: name || autoTitle(g)}); this.games = savedGames().slice().reverse(); }); return; }
+      if (inR(del, p)) {
+        if (this.confirm === g.id) { writeSaved(savedGames().filter(x => x.id !== g.id)); this.games = savedGames().slice().reverse(); this.confirm = null; }
+        else this.confirm = g.id;
+        return;
+      }
+      if (inR(row, p)) { const fresh = savedGames().find(x => x.id === g.id) || g; setScreen(g.kind === 4 ? new Replay4(fresh) : new Replay2(fresh)); return; }
+    }
+    this.confirm = null;
+  }
+  draw() {
+    text("SAVED GAMES", 64, W / 2, 50, TEXT, {center: true});
+    if (!this.games.length) { text("No saved games yet.", 34, W / 2, 300, MUTED, {center: true}); text("Press Save when a game ends to keep it here.", 22, W / 2, 340, MUTED, {center: true}); }
+    else text(this.games.length + " games (in this browser) - click one to replay it", 22, 80, 90, MUTED);
+    for (const [g, row, ren, del] of this.rows()) {
+      rrect(row, inR(row, mousePos()) ? "rgb(44,42,39)" : "rgb(28,26,24)", 8);
+      text((g.title || autoTitle(g)).slice(0, 40), 24, row.x + 12, row.y + 4);
+      const n = g.kind === 4 ? g.events.filter(e => e[0] === "m").length : g.moves.length;
+      text(((g.date || "") + "   " + (TITLES[g.variant] || ({"4p": "4 Player", "4pmil": "4P Army", "4parmy": "4P Military", "4pfull": "4P Full Military"})[g.variant] || "") + "   " +
+            (g.result || "") + "   " + n + " moves" + (g.kind !== 4 && !g.analysis ? "  (not analyzed yet)" : "")).slice(0, 72), 18, row.x + 12, row.y + 27, MUTED);
+      button(ren, "Rename"); button(del, this.confirm === g.id ? "Delete?" : "Delete", this.confirm === g.id);
+    }
+    const pages = Math.max(1, Math.ceil(this.games.length / 9));
+    if (pages > 1) { text("Page " + (this.page + 1) + " of " + pages, 22, 480, 696, MUTED, {right: true}); button(R(560, 680, 160, 50), "Previous", false, this.page > 0); button(R(740, 680, 160, 50), "Next", false, this.page < pages - 1); }
+    button(R(80, 680, 200, 50), "Back");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main menu
+// ---------------------------------------------------------------------------------------------------------------
+const VARIANTS = [["normal", "Normal"], ["blitz", "Blitz"], ["military", "Army"], ["army", "Military"], ["fullarmy", "Full Military"],
+                  ["4p", "4 Player"], ["4pmil", "4P Army"], ["4parmy", "4P Military"], ["4pfull", "4P Full Military"]];
+const ARMY_RULES = "Soldier fires at the piece ahead, Helicopter jumps twice, Artillery fires at any piece (3-turn cooldown), Tank rolls over enemy pieces to its square, Jet blasts every enemy non-king piece next to its capture.";
+const DESCR = {
+  normal: "Standard chess: castling, en passant, 50-move and repetition draws. Promote to Q, R, B or N.",
+  blitz: "Standard chess with a 3 minute clock and a 2 second increment per move.",
+  military: "9x10 board. Per side: back row of rooks & queens, a row of knights & bishops, two rows of pawns.",
+  army: "Standard rules with modern military units. " + ARMY_RULES,
+  fullarmy: "Army layout (9x10) with the Military units: lots of tanks, artillery and helicopters. " + ARMY_RULES,
+  "4p": "Free-for-all on a 14x14 cross board with castling. Red moves first, then Blue, Yellow, Green.",
+  "4pmil": "4 Player on a 17x17 cross board with the Army setup (4 rows per side). No castling.",
+  "4parmy": "4 Player free-for-all with the Military units. " + ARMY_RULES,
+  "4pfull": "4 Player on the 17x17 Army layout with the Military units. " + ARMY_RULES,
+};
+const is4 = v => v.startsWith("4p");
+const menuState = Object.assign({variant: "normal", elo: 900, side: "white", side4: "red", teams: false}, store.get("menu", {}));
+class Menu {
+  constructor() { this.menuLike = true; this.isGame = false; }
+  layout() {
+    const items = [];
+    VARIANTS.forEach(([k, l], n) => items.push(["variant", k, l, R(80 + (n % 4) * 210, 112 + Math.floor(n / 4) * 55, 190, 48)]));
+    items.push(["teams", true, "Teams 2v2", R(80 + 1 * 210, 112 + 2 * 55, 190, 48)]);
+    E.ELOS.forEach((e, n) => items.push(["elo", e, String(e), R(80 + (n % 4) * 210, 318 + Math.floor(n / 4) * 56, 190, 46)]));
+    if (is4(menuState.variant)) [["red", "Red"], ["random", "Random color"]].forEach(([k, l], n) => items.push(["side4", k, l, R(80 + n * 210, 468, 190, 46)]));
+    else [["white", "White"], ["black", "Black"], ["random", "Random"], ["two", "2 Players"]].forEach(([k, l], n) => items.push(["side", k, l, R(80 + n * 210, 468, 190, 46)]));
+    return items;
+  }
+  click(p) {
+    if (inR(R(20, 16, 250, 40), p)) { prompt.show("Your name", settings.name, n => { settings.name = n.slice(0, 16); saveSettings(); }); return; }
+    if (inR(R(W - 230, 16, 210, 40), p)) { toggleFullscreen(); return; }
+    if (inR(R(W - 230, 64, 210, 40), p)) { setScreen(new SavedList()); return; }
+    if (inR(R(710, 222, 190, 48), p)) { setScreen(new Analysis(menuState.variant, null, null)); return; }
+    for (const [kind, val, , r] of this.layout()) if (inR(r, p)) {
+      if (kind === "teams") { if (is4(menuState.variant)) menuState.teams = !menuState.teams; }
+      else menuState[kind] = val;
+      store.set("menu", menuState);
+    }
+    if (inR(R(W / 2 - 110, 665, 220, 60), p)) this.start();
+  }
+  start() {
+    const v = menuState.variant;
+    if (is4(v)) setScreen(new Game4(v, menuState.elo, menuState.teams, menuState.side4 === "random" ? Math.floor(Math.random() * 4) : 0));
+    else setScreen(new Game2(v, menuState.elo, {white: 1, black: -1, two: 0, random: E.choice([1, -1])}[menuState.side]));
+  }
+  key(e) { if (e.key === "Enter") { this.start(); return true; } return false; }
+  draw() {
+    text("PYGAME CHESS", 72, W / 2, 60, TEXT, {center: true});
+    button(R(20, 16, 250, 40), "Name: " + myName());
+    button(R(W - 230, 16, 210, 40), "Fullscreen (F11)", !!document.fullscreenElement);
+    button(R(W - 230, 64, 210, 40), "Saved games");
+    button(R(710, 222, 190, 48), "Analysis board");
+    text("Variant", 28, 80, 84, MUTED); text("Bot strength (Elo, approximate)", 28, 80, 288, MUTED);
+    text(is4(menuState.variant) ? "Your color" + (menuState.teams ? (menuState.side4 === "red" ? "  (ally: Yellow)" : "  (your ally sits opposite you)") : "") : "Your side", 28, 80, 440, MUTED);
+    for (const [kind, val, label, r] of this.layout()) {
+      const sel = (kind === "variant" && val === menuState.variant) || (kind === "elo" && val === menuState.elo) ||
+                  (kind === "side" && val === menuState.side) || (kind === "side4" && val === menuState.side4) || (kind === "teams" && menuState.teams && is4(menuState.variant));
+      button(r, label, sel, !(kind === "teams" && !is4(menuState.variant)));
+    }
+    let y = 534;
+    const descr = DESCR[menuState.variant] + (menuState.teams && is4(menuState.variant) ? " TEAMS 2v2: Red + Yellow vs Blue + Green. Allies never capture, shoot or blast each other." : "");
+    for (const l of wrap(descr, 23, 860).slice(0, 4)) { text(l, 23, W / 2, y, TEXT, {center: true}); y += 25; }
+    text("Browser version " + window.PGC_VERSION + "  -  LAN play, tournaments and chat need the Python version", 19, W / 2, 632, MUTED, {center: true});
+    button(R(W / 2 - 110, 665, 220, 60), "START GAME");
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Main loop
+// ---------------------------------------------------------------------------------------------------------------
+setScreen(new Menu());
+function frame() {
+  if (window.__pgcStop) return;
+  try {
+    if (screen.update) screen.update();
+    ctx.setTransform(scale * (window.devicePixelRatio || 1), 0, 0, scale * (window.devicePixelRatio || 1), 0, 0);
+    ctx.fillStyle = BG; ctx.fillRect(0, 0, WIN_W, H);
+    if (screen.menuLike) { ctx.save(); ctx.translate(VIEW_DX, 0); screen.draw(); ctx.restore(); }
+    else { screen.draw(); text("F = fullscreen", 18, WIN_W - 12, 742, MUTED, {right: true}); }
+    if (toastMsg && performance.now() < toastMsg[1]) {
+      setFont(26); const w = ctx.measureText(toastMsg[0]).width + 32, cx = screen.menuLike ? WIN_W / 2 : 20 + BOARD_PX / 2;
+      rrect(R(cx - w / 2, 8, w, 36), "rgb(24,22,20)", 10); rrect(R(cx - w / 2, 8, w, 36), ACCENT, 10, 2); text(toastMsg[0], 26, cx, 26, TEXT, {center: true});
+    }
+  } catch (err) { console.error(err); }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__pgc = {E, toast, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
+})();
+
+</script>
+</body>
+</html>
