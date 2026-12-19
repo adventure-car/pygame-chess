@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 3;
+var PGC_VERSION = 4;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -2273,29 +2273,56 @@ const Online = {
     return settings.online_code;
   },
   supported() { return !!(window.RTCPeerConnection && window.WebSocket); },
+  // Only one tab per browser may use the code (tabs share it): the newest tab takes over, older ones step aside.
+  tab: randomId(8), chan: null,
+  claim() {
+    try {
+      if (!this.chan && window.BroadcastChannel) {
+        this.chan = new BroadcastChannel("pgc-online");
+        this.chan.onmessage = e => { const d = e.data || {}; if (d.claim && d.claim !== this.tab && this.state !== "off") this.stepAside(); };
+      }
+      if (this.chan) this.chan.postMessage({claim: this.tab});
+    } catch (e) {}
+  },
+  stepAside() {
+    this.state = "elsewhere"; this.error = ""; clearTimeout(this.openTimer);
+    if (this.ws) { const ws = this.ws; this.ws = null; try { ws.close(); } catch (e) {} }
+    this.waiters.splice(0).forEach(f => f(false));
+  },
+  diag(what) { try { console.info("[pgc online] " + what); } catch (e) {} },
   start() {
     if (this.ws) return;
     if (!this.supported()) { this.state = "error"; this.error = "This browser can't make direct connections (no WebRTC)"; return; }
     if (!settings.online) { settings.online = true; saveSettings(); }
+    this.claim();
     this.state = "connecting";
     let ws;
     try { ws = new WebSocket(SIGNAL_URL + "?key=peerjs&id=pgc-" + this.code() + "&token=" + settings.online_token + "&version=1.5.4"); }
     catch (e) { this.state = "error"; this.error = "Codes unavailable: can't reach the PeerJS relay (IP addresses still work)"; return; }
-    this.ws = ws;
-    ws.onmessage = e => this.onSignal(e.data);
-    ws.onclose = () => {
-      if (this.ws === ws) this.ws = null;
+    this.ws = ws; let opened = false, msgs = 0; const t0 = performance.now();
+    ws.onopen = () => {
+      opened = true; this.diag("relay socket open");
+      // Reconnecting with a code the relay still holds: it takes the new socket but sends no OPEN.  If it doesn't
+      // refuse us within a moment, we're online.
+      clearTimeout(this.openTimer);
+      this.openTimer = setTimeout(() => { if (this.ws === ws && ws.readyState === 1 && this.state === "connecting") { this.diag("no OPEN - reattached to the code"); this.onSignal(JSON.stringify({type: "OPEN"})); } }, 2000);
+    };
+    ws.onmessage = e => { msgs++; this.onSignal(e.data); };
+    ws.onclose = e => {
+      this.diag("relay socket closed: code " + e.code + (e.reason ? " " + e.reason : "") + ", opened " + opened + ", messages " + msgs + ", after " + Math.round(performance.now() - t0) + "ms");
+      clearTimeout(this.openTimer);
+      if (this.ws === ws) this.ws = null; else return;
       clearInterval(this.hb);
-      if (this.state === "off") return;
+      if (this.state === "off" || this.state === "elsewhere") return;
       for (const en of [...this.entries.values()]) if (en.relayed) { this.entries.delete(en.cid); en.conn._closed(); }
       this.state = "error"; this.error = this.error || "Codes unavailable: can't reach the PeerJS relay - retrying (IP addresses still work)";
       this.waiters.splice(0).forEach(f => f(false));
-      if (settings.online) setTimeout(() => { if (settings.online && !this.ws) this.start(); }, Math.min(30000, 3000 * ++this.retry));
+      if (settings.online) setTimeout(() => { if (settings.online && !this.ws && this.state === "error") this.start(); }, Math.min(30000, 3000 * ++this.retry));
     };
     this.hb = setInterval(() => { if (ws.readyState === 1) ws.send(JSON.stringify({type: "HEARTBEAT"})); }, 5000);
   },
   stop() {
-    settings.online = false; saveSettings(); this.state = "off"; this.error = "";
+    settings.online = false; saveSettings(); this.state = "off"; this.error = ""; clearTimeout(this.openTimer);
     if (this.ws) { const ws = this.ws; this.ws = null; try { ws.close(); } catch (e) {} }
   },
   ready() {
@@ -2307,7 +2334,7 @@ const Online = {
   onSignal(raw) {
     let m; try { m = JSON.parse(raw); } catch (e) { return; }
     const p = m.payload || {}, src = String(m.src || "").replace(/^pgc-/, "");
-    if (m.type === "OPEN") { this.state = "on"; this.retry = 0; this.takenTries = 0; this.error = ""; this.waiters.splice(0).forEach(f => f(true)); }
+    if (m.type === "OPEN") { if (this.state === "on") return; this.diag("online as " + this.code()); this.state = "on"; this.retry = 0; this.takenTries = 0; this.error = ""; this.waiters.splice(0).forEach(f => f(true)); }
     else if (m.type === "ID-TAKEN") {
       // usually our own previous connection that hasn't timed out yet; after a few tries take a new code
       if (++this.takenTries > 3) { settings.online_code = newCode(); settings.online_token = randomId(16); saveSettings(); this.takenTries = 0; }
@@ -3100,7 +3127,7 @@ class Lobby {
     if (inR(R(80, 690, 200, 46), p)) return this.back();
     if (inR(R(300, 690, 240, 46), p)) return setScreen(app.inbox);
     if (inR(R(560, 690, 220, 46), p)) return openTournament();
-    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off") Online.start(); else Online.stop(); return; }
+    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off" || Online.state === "elsewhere") Online.start(); else Online.stop(); return; }
     if (inR(R(250, 584, 380, 44), p) && !this.watch.state) return this.edit(this.watch, "Watch: address or code of a player in the game");
     if (inR(R(650, 584, 190, 44), p)) { if (this.watch.state) this.stopWatch("Stopped."); else this.startWatch(); return; }
     if (inR(R(250, 636, 380, 44), p) && !this.join.state) return this.edit(this.join, "Join a tournament: the organizer's address or code");
@@ -3158,10 +3185,11 @@ class Lobby {
 function onlineHeader(x, y) {
   const st = Online.state;
   const msg = st === "on" ? "Your code:  " + Online.code() + "   - browsers can challenge you with it" :
-              st === "connecting" ? "Going online..." : st === "error" ? Online.error : "Receiving challenges is off";
+              st === "connecting" ? "Going online..." : st === "error" ? Online.error : st === "elsewhere" ? "Your code is in use in another tab" : "Receiving challenges is off";
   const err = st === "error", head = err ? Online.error.split(" (")[0].split(" - ")[0] : msg;
   text(head, 28, x, y, st === "on" ? ACCENT : err ? ERR : MUTED);
-  button(R(670, 92, 250, 40), "Receive challenges: " + (st === "off" ? "OFF" : "ON"), st === "on");
+  button(R(670, 92, 250, 40), st === "elsewhere" ? "Use it in this tab" : "Receive challenges: " + (st === "off" ? "OFF" : "ON"), st === "on");
+  if (st === "elsewhere") { text("Another tab of this browser took over your code. Close the other tab, or press the button to use it here.", 18, x, y + 34, TEXT); return; }
   text(err ? "Retrying on its own. Playing Python players by IP address still works - only browser codes need the relay." :
        "Python players can't reach browsers, so you connect to them: type their IP address. Codes work across networks.", 18, x, y + 34, err ? TEXT : MUTED);
 }
@@ -3238,7 +3266,7 @@ class Inbox {
   click(p) {
     if (inR(R(80, 680, 200, 50), p)) return this.back();
     if (inR(R(300, 680, 200, 50), p)) return setScreen(app.lobby);
-    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off") Online.start(); else Online.stop(); return; }
+    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off" || Online.state === "elsewhere") Online.start(); else Online.stop(); return; }
     for (const [e, , acc, dec] of this.rows()) {
       if (e === this.joined) { if (inR(dec, p)) this.remove(e, {type: "decline", reason: "left"}); }
       else if (inR(acc, p) && !this.joined) { this.accept(e); return; }
