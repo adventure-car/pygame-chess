@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 4;
+var PGC_VERSION = 5;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -867,9 +867,9 @@ class Rules4 {                                 // the non-drawing half of Game4P
 // ---------------------------------------------------------------------------------------------------------------
 // Review: rating every move (same rules as chess.py)
 // ---------------------------------------------------------------------------------------------------------------
-const REVIEW_CATS = [["Brilliant", [27, 172, 166]], ["Great", [92, 139, 220]], ["Best", [129, 182, 76]], ["Good", [150, 175, 139]],
-                     ["Book", [168, 128, 90]], ["Forced", [140, 140, 140]], ["Inaccuracy", [247, 198, 49]],
-                     ["Miss", [255, 119, 105]], ["Blunder", [220, 50, 47]]];
+const REVIEW_CATS = [["Brilliant", [27, 172, 166]], ["Great", [92, 139, 220]], ["Tricky", [164, 106, 196]], ["Best", [129, 182, 76]],
+                     ["Excellent", [104, 160, 60]], ["Good", [150, 175, 139]], ["Book", [168, 128, 90]], ["Forced", [140, 140, 140]],
+                     ["Inaccuracy", [247, 198, 49]], ["Mistake", [255, 160, 60]], ["Miss", [255, 119, 105]], ["Blunder", [220, 50, 47]]];
 const REVIEW_COLOR = Object.fromEntries(REVIEW_CATS);
 const GOOD_CATS = ["Best", "Great", "Brilliant", "Book", "Forced"];
 const CLAMP = 1500;
@@ -949,6 +949,24 @@ function fmtMove(b, m) {
   return s + (PROMO_KIND[fl] ? "=" + LETTER[PROMO_KIND[fl]] : "");
 }
 function findMove(scores, m) { for (const k of scores.keys()) if (sameMove(k, m)) return k; return null; }
+// after move m: does the opponent have a capture that looks like it wins material but loses badly?
+function setsTrap(b, m, vals, deadline, depthCap) {
+  const after = b.copy(); after.make(m);
+  const mover = b.turn;
+  let replies;
+  try { replies = rootScores(after, Math.min(3, depthCap), deadline); }
+  catch (e) { if (e !== TIMEOUT) throw e; try { replies = rootScores(after, 2, Infinity); } catch (e2) { if (e2 !== TIMEOUT) throw e2; return false; } }
+  if (replies.size < 2) return false;
+  let bestReply = -Infinity; for (const v of replies.values()) bestReply = Math.max(bestReply, v);
+  if (bestReply >= 600) return false;
+  for (const [[f, t, fl], sc] of replies) {
+    if (fl === 5 || !after.sq[t] || (after.sq[t] > 0) === (mover < 0)) continue;
+    const taken = vals[Math.abs(after.sq[t])], taker = vals[Math.abs(after.sq[f])];
+    const looksLike = taken - (after.attacked(t, mover) ? taker : 0);
+    if (taken >= 300 && looksLike >= 200 && bestReply - sc >= 250) return true;
+  }
+  return false;
+}
 function classifyMove(b, m, budget, lastTo = null, depthCap = 3) {
   const vals = b.army ? ARMY_VALS : VALS, start = now();
   let scores = rootScores(b, 1, Infinity);
@@ -981,11 +999,14 @@ function classifyMove(b, m, budget, lastTo = null, depthCap = 3) {
     if (sacrifice && loss <= 25 && played >= -50 && best < 700) return R("Brilliant");
     const recapture = lastTo !== null && t === lastTo;
     if (best - second >= 150 && best > -300 && best < 600 && !recapture) return R("Great");
-    return R("Best");
   }
-  if (loss <= 50) return R("Good");
+  if (loss <= 60 && played > -400 && played < 600 && setsTrap(b, m, vals, now() + Math.max(budget, 0.3), depthCap)) return R("Tricky");
+  if (loss <= 10) return R("Best");
+  if (loss <= 30) return R("Excellent");
+  if (loss <= 60) return R("Good");
   if (best >= 200 && played > -150 && loss >= 150) return R("Miss");
-  if (loss <= 200) return R("Inaccuracy");
+  if (loss <= 120) return R("Inaccuracy");
+  if (loss <= 250) return R("Mistake");
   return R("Blunder");
 }
 function reviewGame(variant, moves, onProgress, totalBudget = 20) {   // generator-friendly: one move per call
@@ -1159,10 +1180,11 @@ function drawBadge(cat, x, y, r) {
   ctx.fillStyle = "#fff"; ctx.strokeStyle = "#fff"; const w = Math.max(2, r / 4);
   if (cat === "Best") { ctx.beginPath(); for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = r * (k % 2 ? 0.3 : 0.72); ctx.lineTo(x + rr * Math.cos(a), y + rr * Math.sin(a)); } ctx.fill(); }
   else if (cat === "Good") { ctx.beginPath(); ctx.moveTo(x - r * .45, y); ctx.lineTo(x - r * .1, y + r * .4); ctx.lineTo(x + r * .5, y - r * .4); ctx.lineWidth = w; ctx.stroke(); }
+  else if (cat === "Excellent") { rrect(R(x - r * .45, y - r * .05, r * .75, r * .55), "#fff", r * .15); rrect(R(x - r * .2, y - r * .55, r * .28, r * .55), "#fff", r * .12); }
   else if (cat === "Miss") { line(x - r * .4, y - r * .4, x + r * .4, y + r * .4, "#fff", w); line(x - r * .4, y + r * .4, x + r * .4, y - r * .4, "#fff", w); }
   else if (cat === "Book") { ctx.fillRect(x - r * .5 - 1, y - r * .35, r * .5, r * .7); ctx.fillRect(x + 1, y - r * .35, r * .5, r * .7); }
   else if (cat === "Forced") { ctx.beginPath(); for (const [a, b] of [[-.5, -.2], [0, -.2], [0, -.5], [.55, 0], [0, .5], [0, .2], [-.5, .2]]) ctx.lineTo(x + r * a, y + r * b); ctx.fill(); }
-  else text({Brilliant: "!!", Great: "!", Inaccuracy: "?!", Blunder: "??"}[cat], r * 1.5, x, y + 1, "#fff", {center: true});
+  else text({Brilliant: "!!", Great: "!", Tricky: "!?", Inaccuracy: "?!", Mistake: "?", Blunder: "??"}[cat], r * 1.5, x, y + 1, "#fff", {center: true});
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1597,7 +1619,7 @@ class Review {
   }
   stop() { if (!this.finished) this.engine.cancel(); }
   counts(side) { const c = {}; for (const [n] of E.REVIEW_CATS) c[n] = 0; for (let i = side; i < this.results.length; i += 2) if (this.results[i]) c[this.results[i][0]]++; return c; }
-  rows() { return E.REVIEW_CATS.map(([n, col], k) => [n, col, R(40, 146 + k * 36, BOARD_PX - 40, 32)]); }
+  rows() { return E.REVIEW_CATS.map(([n, col], k) => [n, col, R(40, 140 + k * 29, BOARD_PX - 40, 26)]); }
   click(p) { if (!inR(R(20, 20, BOARD_PX, BOARD_PX), p)) return false; for (const [n, , r] of this.rows()) if (inR(r, p)) this.sel = this.sel === n ? null : n; return true; }
   draw() {
     const box = R(20, 20, BOARD_PX, BOARD_PX), cx = box.x + box.w / 2;
@@ -1612,11 +1634,14 @@ class Review {
     const cw = this.counts(0), cb = this.counts(1);
     for (const [name, col, r] of this.rows()) {
       const sel = this.sel === name; rrect(r, sel ? "rgb(52,49,46)" : "rgb(34,32,30)", 6); if (sel) rrect(r, rgb(col), 6, 2);
-      circle(r.x + 20, r.y + r.h / 2, 9, rgb(col)); text(name, 26, r.x + 40, r.y + 6);
-      text(cw[name], 28, box.x + 330, r.y + r.h / 2, cw[name] ? rgb(col) : MUTED, {center: true}); text(cb[name], 28, box.x + 560, r.y + r.h / 2, cb[name] ? rgb(col) : MUTED, {center: true});
+      drawBadge(name, r.x + 20, r.y + r.h / 2, 10); text(name, 24, r.x + 40, r.y + 3);
+      text(cw[name], 26, box.x + 330, r.y + r.h / 2, cw[name] ? rgb(col) : MUTED, {center: true}); text(cb[name], 26, box.x + 560, r.y + r.h / 2, cb[name] ? rgb(col) : MUTED, {center: true});
     }
-    let y = 146 + E.REVIEW_CATS.length * 36 + 12;
-    if (!this.sel) { text("Brilliant: a good sacrifice   Great: the only good move   Book: a known opening move   Forced: the only legal move   Miss: a winning chance let go", 16, cx, y + 6, MUTED, {center: true}); return; }
+    let y = 140 + E.REVIEW_CATS.length * 29 + 10;
+    if (!this.sel) {
+      text("Brilliant: a good sacrifice   Great: the only good move   Tricky: a good move that sets a trap", 16, cx, y + 6, MUTED, {center: true});
+      text("Book: a known opening move   Forced: the only legal move   Miss: a winning chance let go", 16, cx, y + 26, MUTED, {center: true}); return;
+    }
     text(this.sel + " moves", 26, 40, y, rgb(E.REVIEW_COLOR[this.sel])); y += 30;
     for (const [side, x] of [[0, 40], [1, 40 + (box.w - 40) / 2]]) {
       text(side === 0 ? "White" : "Black", 22, x, y, MUTED);
@@ -1894,10 +1919,10 @@ class Replay2 extends Game2 {
     }
     text("White", 20, 912, 276, MUTED, {right: true}); text("Black", 20, right, 276, MUTED, {right: true});
     E.REVIEW_CATS.forEach(([name, col], k) => {
-      const ry = 302 + k * 30;
+      const ry = 300 + k * 24;
       let cw = 0, cb = 0; (this.analysis || []).forEach((r, i) => { if (r && r[0] === name) { if (i % 2) cb++; else cw++; } });
-      drawBadge(name, px + 11, ry + 11, 11); text(name, 24, px + 28, ry + 2);
-      text(cw, 26, 900, ry + 1, cw ? rgb(col) : MUTED, {right: true}); text(cb, 26, right - 8, ry + 1, cb ? rgb(col) : MUTED, {right: true});
+      drawBadge(name, px + 11, ry + 10, 10); text(name, 22, px + 28, ry + 1);
+      text(cw, 24, 900, ry, cw ? rgb(col) : MUTED, {right: true}); text(cb, 24, right - 8, ry, cb ? rgb(col) : MUTED, {right: true});
     });
     text("Moves", 24, 1000, 16);
     for (const [i, w, b] of this.listRects()) {
