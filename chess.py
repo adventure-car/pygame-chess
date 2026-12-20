@@ -1315,9 +1315,10 @@ def draw_legend(s, x, y):
 # ----------------------------------------------------------------------------
 # Game review: classify every move of a finished 2-player game
 # ----------------------------------------------------------------------------
-REVIEW_CATS = [("Brilliant", (27, 172, 166)), ("Great", (92, 139, 220)), ("Best", (129, 182, 76)),
-               ("Good", (150, 175, 139)), ("Book", (168, 128, 90)), ("Forced", (140, 140, 140)),
-               ("Inaccuracy", (247, 198, 49)), ("Miss", (255, 119, 105)), ("Blunder", (220, 50, 47))]
+REVIEW_CATS = [("Brilliant", (27, 172, 166)), ("Great", (92, 139, 220)), ("Tricky", (164, 106, 196)),
+               ("Best", (129, 182, 76)), ("Excellent", (104, 160, 60)), ("Good", (150, 175, 139)),
+               ("Book", (168, 128, 90)), ("Forced", (140, 140, 140)), ("Inaccuracy", (247, 198, 49)),
+               ("Mistake", (255, 160, 60)), ("Miss", (255, 119, 105)), ("Blunder", (220, 50, 47))]
 REVIEW_COLOR = dict(REVIEW_CATS)
 GOOD_CATS = ("Best", "Great", "Brilliant", "Book", "Forced")     # no "better move" to suggest for these
 
@@ -1437,6 +1438,33 @@ def fmt_move(b, m):
     return s + ("=" + LETTER[PROMO_KIND[fl]] if fl in PROMO_KIND else "")
 
 
+def sets_trap(b, m, vals, deadline):
+    """True if, after move m, the opponent has a capture that looks like it wins material but loses badly."""
+    after = b.copy()
+    after.make(m)
+    mover = b.turn
+    try:
+        replies = root_scores(after, 3, deadline)
+    except Timeout:
+        try:
+            replies = root_scores(after, 2, float("inf"))
+        except Timeout:
+            return False
+    if len(replies) < 2:
+        return False
+    best_reply = max(replies.values())
+    if best_reply >= 600:                                    # the opponent is winning anyway: no trap needed
+        return False
+    for (f, t, fl), sc in replies.items():
+        if fl == 5 or not after.sq[t] or (after.sq[t] > 0) == (mover < 0):
+            continue                                         # only captures of the mover's pieces
+        taken, taker = vals[abs(after.sq[t])], vals[abs(after.sq[f])]
+        looks_like = taken - (taker if after.attacked(t, mover) else 0)
+        if taken >= 300 and looks_like >= 200 and best_reply - sc >= 250:
+            return True                                      # the bait: it looks free, but taking it loses
+    return False
+
+
 def classify_move(b, m, budget, last_to=None):
     """Return (category, centipawns lost, best move text, best move, score after the move for the mover)."""
     vals = ARMY_VALS if b.army else VALS
@@ -1487,13 +1515,20 @@ def classify_move(b, m, budget, last_to=None):
         recapture = last_to is not None and t == last_to
         if best - second >= 150 and -300 < best < 600 and not recapture:
             return "Great", loss, best_txt, list(best_m), played                   # the only good move, and you found it
+    if loss <= 60 and -400 < played < 600 and sets_trap(b, m, vals, time.time() + max(budget, 0.3)):
+        return "Tricky", loss, best_txt, list(best_m), played                      # a good move that sets a trap
+    if loss <= 10:
         return "Best", loss, best_txt, list(best_m), played
-    if loss <= 50:
+    if loss <= 30:
+        return "Excellent", loss, best_txt, list(best_m), played
+    if loss <= 60:
         return "Good", loss, best_txt, list(best_m), played
     if best >= 200 and played > -150 and loss >= 150:
         return "Miss", loss, best_txt, list(best_m), played                        # a winning chance was there and slipped away
-    if loss <= 200:
+    if loss <= 120:
         return "Inaccuracy", loss, best_txt, list(best_m), played
+    if loss <= 250:
+        return "Mistake", loss, best_txt, list(best_m), played
     return "Blunder", loss, best_txt, list(best_m), played
 
 
@@ -1623,7 +1658,7 @@ class GameReview:
         return c
 
     def rows(self):
-        return [(name, col, pygame.Rect(40, 146 + k * 36, BOARD_PX - 40, 32)) for k, (name, col) in
+        return [(name, col, pygame.Rect(40, 140 + k * 29, BOARD_PX - 40, 26)) for k, (name, col) in
                 enumerate(REVIEW_CATS)]
 
     def click(self, pos):
@@ -1662,15 +1697,17 @@ class GameReview:
             pygame.draw.rect(s, (52, 49, 46) if sel else (34, 32, 30), r, border_radius=6)
             if sel:
                 pygame.draw.rect(s, col, r, 2, border_radius=6)
-            pygame.draw.circle(s, col, (r.x + 20, r.centery), 9)
-            text(s, name, 26, (r.x + 40, r.y + 6), TEXT)
-            text(s, str(cw[name]), 28, (box.x + 330, r.centery), col if cw[name] else MUTED, center=True)
-            text(s, str(cb[name]), 28, (box.x + 560, r.centery), col if cb[name] else MUTED, center=True)
-        y = 146 + len(REVIEW_CATS) * 36 + 12
+            draw_badge(s, name, (r.x + 20, r.centery), 10)
+            text(s, name, 24, (r.x + 40, r.y + 3), TEXT)
+            text(s, str(cw[name]), 26, (box.x + 330, r.centery), col if cw[name] else MUTED, center=True)
+            text(s, str(cb[name]), 26, (box.x + 560, r.centery), col if cb[name] else MUTED, center=True)
+        y = 140 + len(REVIEW_CATS) * 29 + 10
         if not self.sel:
-            text(s, "Brilliant: a good sacrifice   Great: the only good move   Book: a known opening move   "
-                 "Forced: the only legal move   Miss: a winning chance let go", 16,
-                 (box.centerx, y + 6), MUTED, center=True)
+            for k, line in enumerate(("Brilliant: a good sacrifice   Great: the only good move   "
+                                      "Tricky: a good move that sets a trap",
+                                      "Book: a known opening move   Forced: the only legal move   "
+                                      "Miss: a winning chance let go")):
+                text(s, line, 16, (box.centerx, y + 6 + k * 20), MUTED, center=True)
             return
         col = REVIEW_COLOR[self.sel]
         text(s, self.sel + " moves", 26, (40, y), col)
@@ -6004,11 +6041,14 @@ def draw_badge(s, cat, center, r):
         pygame.draw.polygon(s, (255, 255, 255), [(x - r * .5, y - r * .2), (x, y - r * .2), (x, y - r * .5),
                                                  (x + r * .55, y), (x, y + r * .5), (x, y + r * .2),
                                                  (x - r * .5, y + r * .2)])
+    elif cat == "Excellent":                              # a thumbs-up: a fist and a raised thumb
+        pygame.draw.rect(s, (255, 255, 255), (x - r * .45, y - r * .05, r * .75, r * .55), border_radius=max(1, int(r * .15)))
+        pygame.draw.rect(s, (255, 255, 255), (x - r * .2, y - r * .55, r * .28, r * .55), border_radius=max(1, int(r * .12)))
     elif cat == "Miss":                                   # a cross
         pygame.draw.line(s, (255, 255, 255), (x - r * .4, y - r * .4), (x + r * .4, y + r * .4), w)
         pygame.draw.line(s, (255, 255, 255), (x - r * .4, y + r * .4), (x + r * .4, y - r * .4), w)
     else:
-        sym = {"Brilliant": "!!", "Great": "!", "Inaccuracy": "?!", "Blunder": "??"}[cat]
+        sym = {"Brilliant": "!!", "Great": "!", "Tricky": "!?", "Inaccuracy": "?!", "Mistake": "?", "Blunder": "??"}[cat]
         text(s, sym, int(r * 1.5), (x, y + 1), (255, 255, 255), center=True)
 
 
@@ -6022,7 +6062,7 @@ class ReplayView(Game2P):
     LIST_X, LIST_TOP, LIST_BOTTOM, ROW = 1000, 48, 586, 24
     ARROWS_TGL = pygame.Rect(760, 240, 108, 26)
     ICONS_TGL = pygame.Rect(874, 240, 108, 26)
-    TABLE_Y, TABLE_ROW = 302, 30
+    TABLE_Y, TABLE_ROW = 300, 24
 
     is_replay = True
 
@@ -6209,10 +6249,10 @@ class ReplayView(Game2P):
             ry = self.TABLE_Y + k * self.TABLE_ROW
             cw = sum(1 for i in range(0, len(self.analysis), 2) if self.analysis[i] and self.analysis[i][0] == name)
             cb = sum(1 for i in range(1, len(self.analysis), 2) if self.analysis[i] and self.analysis[i][0] == name)
-            draw_badge(s, name, (px + 11, ry + 11), 11)
-            text(s, name, 24, (px + 28, ry + 2), TEXT)
-            text(s, str(cw), 26, (900, ry + 1), col if cw else MUTED, right=True)
-            text(s, str(cb), 26, (right - 8, ry + 1), col if cb else MUTED, right=True)
+            draw_badge(s, name, (px + 11, ry + 10), 10)
+            text(s, name, 22, (px + 28, ry + 1), TEXT)
+            text(s, str(cw), 24, (900, ry), col if cw else MUTED, right=True)
+            text(s, str(cb), 24, (right - 8, ry), col if cb else MUTED, right=True)
         # move list (right column) with rating dots
         text(s, "Moves", 24, (self.LIST_X, 16), TEXT)
         for i, (rw, rb) in self.list_rects():
@@ -6740,7 +6780,7 @@ class SavedGamesScreen:
             an = rec.get("analysis") or []
             x = row.right - 12
             for name, col in reversed(REVIEW_CATS):            # blunders / misses / inaccuracies at a glance
-                if name not in ("Blunder", "Miss", "Inaccuracy", "Brilliant"):
+                if name not in ("Blunder", "Miss", "Mistake", "Inaccuracy", "Brilliant"):
                     continue
                 c = sum(1 for a in an if a and a[0] == name)
                 if c:
