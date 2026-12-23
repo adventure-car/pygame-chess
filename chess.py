@@ -3337,20 +3337,28 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
     HINT = "Rematch to play again with colors swapped, or go back"
     FLAG_GRACE = 5.0      # seconds we wait for the opponent's own client to report their time loss
 
-    def __init__(self, glyphs, variant, side, peer, opp_name, back_to="lan"):
+    def __init__(self, glyphs, variant, side, peer, opp_name, back_to="lan", opp_rating=None):
         super().__init__(glyphs, variant, ELOS[0], side)
         self.peer, self.opp_name, self.back_to = peer, opp_name, back_to
+        # rated when both players asked for it (the opponent sent their rating)
+        self.rated = variant in RATED_VARIANTS and isinstance(opp_rating, (int, float)) and \
+            not isinstance(opp_rating, bool)
+        self.opp_rating = int(round(opp_rating)) if self.rated else None
+        self.rematch_rating = None
         self.chat_init()
         self.spec_init()
         self.spec_events = []
         self.opp_label = "Opp"
-        self.title += " (LAN)"
+        self.title += " - rated (LAN)" if self.rated else " (LAN)"
+        if self.rated:
+            rated_started(self)
         self.rematch_me = self.rematch_them = False
         self.next_game = None
         self.flag_since = None
 
     def subtitle(self):
-        return "vs %s (%s)%s" % (self.opp_name[:12], self.peer.addr, self.watching_note())
+        return "vs %s (%s)%s" % (self.opp_name[:12], self.opp_rating if self.rated else self.peer.addr,
+                                 self.watching_note())
 
     # spectators
     def spec_info(self):
@@ -3409,6 +3417,7 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
     def close(self):
         """Leaving the game: resign if it is still running, then hang up."""
         self.resign()
+        note_finished(self)
         self.spec_pump()                      # lets watchers see the resignation
         self.spec_close()
         self.peer.close()
@@ -3441,6 +3450,8 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
                 self.result = str(msg.get("text") or "Match over")[:60]
         elif t == "rematch":
             self.rematch_them = True
+            r = msg.get("rating")
+            self.rematch_rating = r if isinstance(r, (int, float)) and not isinstance(r, bool) else None
         elif t == "chat":
             msg = clean_chat(msg.get("text", ""))
             if msg:
@@ -3459,7 +3470,7 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
             if self.rematch_me and self.rematch_them and self.peer.alive:
                 if self.next_game is None:
                     self.next_game = NetGame2P(self.g, self.variant, -self.human, self.peer, self.opp_name,
-                                               self.back_to)
+                                               self.back_to, self.rematch_rating if self.rated else None)
                     self.next_game.inherit_chat(self)
                 break                            # later messages belong to the new game
             msg = self.peer.get()
@@ -3492,7 +3503,8 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
         if label == "Rematch":
             if self.result and not self.rematch_me and self.peer.alive:
                 self.rematch_me = True
-                self.peer.send({"type": "rematch"})
+                note_finished(self)                  # the rating is updated before the new one is sent
+                self.peer.send({"type": "rematch", "rating": rating_of(self.variant)})
             return label
         return super().press(label)
 
@@ -3988,7 +4000,10 @@ def describe_challenge(msg):
         ally = msg.get("teams") and seat == (host + 2) % 4
         return "%s%s - you'd be %s%s (host is %s)" % (label, " 2v2" if msg.get("teams") else "", PLAYER_NAMES[seat],
                                                       ", their ally" if ally else "", PLAYER_NAMES[host])
-    return "%s - you'd play %s" % (label, "White" if msg["host_side"] == 1 else "Black")
+    rated = msg.get("rated") and isinstance(msg.get("rating"), (int, float))
+    return "%s - you'd play %s%s" % (label, "White" if msg["host_side"] == 1 else "Black",
+                                     "  -  rated (they're %d, you're %d)" % (msg["rating"], rating_of(v)) if rated
+                                     else "  -  unrated")
 
 
 def valid_challenge(msg):
@@ -4061,6 +4076,7 @@ class Lobby:
     WATCH_INPUT = pygame.Rect(250, 584, 380, 44)
     RANDOM = pygame.Rect(560, 680, 220, 50)
     NETS_BTN = pygame.Rect(W - 80 - 250, 102, 250, 40)
+    RATED_BTN = pygame.Rect(W - 80 - 180, 154, 180, 36)
     WATCH_BTN = pygame.Rect(650, 584, 190, 44)
 
     def __init__(self, app):
@@ -4070,6 +4086,7 @@ class Lobby:
         self.focus = 0
         self.active = False         # challenges are out
         self.c_variant, self.c_teams, self.c_side, self.c_seat = None, False, 1, 0
+        self.c_rated = False
         self.status, self.status_color = "", MUTED
         self.connect_q = queue.Queue()
 
@@ -4126,6 +4143,7 @@ class Lobby:
         side = self.app.side if self.app.side != "random" else random.choice(("white", "black"))
         self.c_side = 1 if side == "white" else -1
         self.c_seat = random.randrange(4) if self.app.side4 == "random" else 0
+        self.c_rated = rated_wanted() and self.c_variant in RATED_VARIANTS
         for s in self.slots:
             s.reset()
         self.say("Sending challenge%s..." % ("s" if len(used) > 1 else ""))
@@ -4153,6 +4171,8 @@ class Lobby:
             msg.update(seat=self.seat_of(i), host_seat=self.c_seat, teams=self.c_teams)
         else:
             msg["host_side"] = -self.c_side
+            if self.c_rated:
+                msg.update(rated=True, rating=rating_of(self.c_variant))
         return msg
 
     # per-frame
@@ -4245,6 +4265,8 @@ class Lobby:
                 t = msg.get("type")
                 if t == "accept" and slot.state == "waiting":
                     slot.state, slot.name = "accepted", str(msg.get("name") or slot.peer.addr)[:20]
+                    r = msg.get("rating")
+                    slot.rating = r if isinstance(r, (int, float)) and not isinstance(r, bool) else None
                     slot.note = "Accepted - " + slot.name
                     if not self.four():
                         self.start2(slot)
@@ -4282,7 +4304,8 @@ class Lobby:
             self.status_color = ERR
 
     def start2(self, slot):
-        game = NetGame2P(self.app.glyphs, self.c_variant, self.c_side, slot.peer, slot.name, back_to="lan")
+        game = NetGame2P(self.app.glyphs, self.c_variant, self.c_side, slot.peer, slot.name, back_to="lan",
+                         opp_rating=getattr(slot, "rating", None) if self.c_rated else None)
         slot.reset(keep_peer=True)
         self.cancel("")
         self.app.begin_net_game(game)
@@ -4322,6 +4345,9 @@ class Lobby:
             return
         if self.NETS_BTN.collidepoint(pos):
             self.app.internet.set(not self.app.internet.enabled)
+            return
+        if self.RATED_BTN.collidepoint(pos) and not self.active and not is4(self.app.variant):
+            save_settings(rated=not rated_wanted())
             return
         if self.WATCH_INPUT.collidepoint(pos):
             self.focus = "w"
@@ -4390,6 +4416,10 @@ class Lobby:
                 {"white": "White", "black": "Black", "random": "a random color"}[self.app.side]
             what = "%s, you play %s" % (dict(VARIANTS)[v], side)
         text(s, "Your challenge:  " + what, 26, (80, 160), TEXT)
+        if not is4(v):
+            rated = self.c_rated if self.active else rated_wanted()
+            button(s, self.RATED_BTN, "Rated (%d)" % rating_of(v) if rated else "Unrated", rated,
+                   enabled=not self.active)
         text(s, "(change the variant%s in the main menu)" % (", color, teams and bot Elo" if is4(v) else " and side"), 20,
              (80, 188), MUTED)
         text(s, "Opponent's IP address" if not is4(v) else
@@ -4591,7 +4621,11 @@ class Inbox:
             self.app.tclient = TournamentClient(self.app, e["peer"], m)
             self.app.state = "tournament"
             return
-        e["peer"].send({"type": "accept", "name": self.name})
+        r = m.get("rating")
+        rated = not is4(m["variant"]) and m.get("rated") is True and isinstance(r, (int, float)) and \
+            not isinstance(r, bool)
+        e["peer"].send({"type": "accept", "name": self.name, "rating": rating_of(m["variant"])} if rated else
+                       {"type": "accept", "name": self.name})
         who = str(m.get("name") or e["peer"].addr)[:20]
         if is4(m["variant"]):
             self.joined = e
@@ -4599,7 +4633,7 @@ class Inbox:
         self.entries.remove(e)
         self.decline_all()
         self.app.begin_net_game(NetGame2P(self.app.glyphs, m["variant"], m["host_side"], e["peer"], who,
-                                          back_to="challenges"))
+                                          back_to="challenges", opp_rating=r if rated else None))
 
     def start4(self, e, msg):
         m, names = e["msg"], msg.get("names")
@@ -6632,6 +6666,198 @@ class Replay4View(SpecGame4P):
         self.draw_moves(s, px, y, 590)
 
 
+# ----------------------------------------------------------------------------
+# Ratings (Elo, one per 2-player mode, for rated LAN games) and the game history
+# ----------------------------------------------------------------------------
+RATED_VARIANTS = ("normal", "blitz", "military", "army", "fullarmy")
+START_RATING = 1200
+HISTORY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "chess_history.json")
+HISTORY_KEEP = 100
+
+
+def rating_rec(v):
+    r = (load_settings().get("ratings") or {}).get(v)
+    return r if isinstance(r, dict) and isinstance(r.get("r"), int) else {"r": START_RATING, "n": 0}
+
+
+def rating_of(v):
+    return rating_rec(v)["r"]
+
+
+def rated_wanted():
+    return load_settings().get("rated", True) is not False
+
+
+def elo_delta(my, opp, score, games):
+    k = 40 if games < 10 else 24
+    return int(round(k * (score - 1 / (1 + 10 ** ((opp - my) / 400)))))
+
+
+def apply_rating(v, opp, score):
+    cur = dict(rating_rec(v))
+    d = elo_delta(cur["r"], opp, score, cur["n"])
+    cur["r"], cur["n"] = max(100, cur["r"] + d), cur["n"] + 1
+    ratings = dict(load_settings().get("ratings") or {})
+    ratings[v] = cur
+    save_settings(ratings=ratings)
+    return d
+
+
+def rated_started(g):
+    """A rated game counts as a loss until it ends normally, so quitting mid-game can't dodge a loss."""
+    save_settings(rated_pending={"variant": g.variant, "opp": g.opp_rating, "name": g.opp_name,
+                                 "date": time.strftime("%Y-%m-%d %H:%M"), "pid": os.getpid()})
+
+
+def pid_running(pid):
+    """Is that program still running?  (So a second copy of the game doesn't count your live game as left.)"""
+    if not isinstance(pid, int) or pid == os.getpid():
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)      # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return False
+            code = ctypes.c_ulong()
+            ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+            ctypes.windll.kernel32.CloseHandle(h)
+            return code.value == 259                                          # STILL_ACTIVE
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    try:                                   # Linux: a finished program its parent hasn't cleaned up yet ("zombie")
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return True
+
+
+def clear_pending():
+    d = load_settings()
+    if d.pop("rated_pending", None) is not None:
+        try:
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(d, f, indent=2)
+        except OSError:
+            pass
+
+
+def settle_pending():
+    p = load_settings().get("rated_pending")
+    if not isinstance(p, dict) or p.get("variant") not in RATED_VARIANTS or pid_running(p.get("pid")):
+        return
+    clear_pending()
+    try:
+        opp = int(p.get("opp"))
+    except (TypeError, ValueError):
+        opp = START_RATING
+    d = apply_rating(p["variant"], opp, 0)
+    add_history({"date": p.get("date") or time.strftime("%Y-%m-%d %H:%M"), "variant": p["variant"], "kind": 2,
+                 "mode": "lan", "opp": str(p.get("name") or "?")[:20], "result": "Left a rated game",
+                 "outcome": "loss", "rated": True, "delta": d, "rating": rating_of(p["variant"]), "rec": None})
+
+
+def load_history():
+    try:
+        with open(HISTORY_FILE, encoding="utf-8") as f:
+            h = json.load(f)
+        return [x for x in h if isinstance(x, dict)] if isinstance(h, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def add_history(entry):
+    h = load_history()
+    h.append(entry)
+    try:
+        write_record(HISTORY_FILE, h[-HISTORY_KEEP:])
+    except (OSError, TypeError, ValueError) as exc:
+        print("couldn't write the game history:", exc)
+
+
+def clear_history():
+    try:
+        write_record(HISTORY_FILE, [])
+    except OSError:
+        pass
+
+
+def outcome2(result, me):
+    """win / loss / draw for the player on this computer ("" if unknown)."""
+    r = str(result or "")
+    if re.search(r"draw|stalemate", r, re.I):
+        return "draw"
+    if re.search(r"you win|opponent resigned|opponent disconnected|opponent ran out", r, re.I):
+        return "win"
+    if re.search(r"you resigned|you lost", r, re.I):
+        return "loss"
+    m = re.search(r"(White|Black) wins", r)
+    if m and me in (1, -1):
+        return "win" if (m.group(1) == "White") == (me == 1) else "loss"
+    return ""
+
+
+def outcome4(g):
+    r = str(g.result or "")
+    if re.search(r"your team wins|you win", r, re.I):
+        return "win"
+    if re.search(r"draw|tie", r, re.I):
+        return "draw"
+    me = PLAYER_NAMES[g.human] if 0 <= getattr(g, "human", -1) <= 3 else None
+    if me and re.search(r"\b%s\b[^-]*\bwin" % me, r):
+        return "win"
+    return "loss" if r else ""
+
+
+def note_finished(g):
+    """Called every frame for the game on screen (and a set-aside tournament match): adds each finished game to
+    the history once, and updates the rating after a rated game."""
+    if g is None or not getattr(g, "result", None) or getattr(g, "hist_done", False) or getattr(g, "dead", False):
+        return
+    if getattr(g, "is_replay", False) or isinstance(g, (AnalysisView, SpecGame2P, SpecGame4P)):
+        return
+    g.hist_done = True
+    try:
+        rec = game_record(g)
+    except Exception as exc:                     # never let the history break a game
+        print("couldn't record the game:", exc)
+        return
+    four = rec["kind"] == 4
+    n_moves = len([e for e in rec.get("events", []) if e and e[0] == "m"]) if four else len(rec.get("moves", []))
+    rated = getattr(g, "rated", False)
+    if not n_moves and not rated:
+        return
+    net = isinstance(g, (NetGame2P, NetGame4P))
+    mode = ("tournament" if getattr(g, "tournament", False) else "lan") if net else "bot"
+    h = {"date": time.strftime("%Y-%m-%d %H:%M"), "variant": rec["variant"], "kind": rec["kind"], "mode": mode,
+         "result": str(g.result)[:70], "rated": False, "rec": rec}
+    if four:
+        h["opp"] = ", ".join(str(n) for i, n in enumerate(rec.get("names", [])) if i != g.human) if net \
+            else "bots %d" % g.elo
+        h["outcome"] = outcome4(g)
+    else:
+        h["opp"] = g.opp_name if net else "Bot %d" % g.elo
+        h["outcome"] = outcome2(g.result, g.human)
+    if rated:
+        clear_pending()
+        if n_moves < 2 or not h["outcome"]:
+            h["result"] += "  (aborted - unrated)"
+        else:
+            before = rating_of(g.variant)
+            d = apply_rating(g.variant, g.opp_rating, {"win": 1, "draw": 0.5, "loss": 0}[h["outcome"]])
+            h.update(rated=True, delta=d, rating=rating_of(g.variant))
+            g.rating_note = "Rating %d -> %d (%+d)" % (before, h["rating"], d)
+            if hasattr(g, "chat_add"):
+                g.chat_add(None, "%s rating: %s" % (dict(VARIANTS)[g.variant], g.rating_note), MUTED)
+    add_history(h)
+
+
 def open_replay(glyphs, rec, path=None):
     if rec.get("kind") == 4 or rec.get("variant") in LAN4_VARIANTS:
         return Replay4View(glyphs, rec, path)
@@ -6645,8 +6871,9 @@ class TextPrompt:
     CANCEL = pygame.Rect(WIN_W // 2 + 170, H // 2 + 40, 100, 40)
     MAX = 50
 
-    def __init__(self, title, value, on_ok):
+    def __init__(self, title, value, on_ok, ok_label="Save"):
         self.title, self.value, self.on_ok, self.done = title, value[:self.MAX], on_ok, False
+        self.ok_label = ok_label
 
     def finish(self, ok):
         self.done = True
@@ -6676,7 +6903,7 @@ class TextPrompt:
         b = self.BOX
         pygame.draw.rect(s, (30, 28, 26), b, border_radius=14)
         pygame.draw.rect(s, ACCENT, b, 2, border_radius=14)
-        text(s, self.title, 30, (b.x + 22, b.y + 18), TEXT)
+        text(s, self.title, 30 if len(self.title) < 34 else 24, (b.x + 22, b.y + 18), TEXT)
         r = pygame.Rect(b.x + 22, b.y + 62, b.w - 44, 46)
         pygame.draw.rect(s, (20, 18, 16), r, border_radius=8)
         pygame.draw.rect(s, ACCENT, r, 2, border_radius=8)
@@ -6685,45 +6912,171 @@ class TextPrompt:
         while shown and font(28).size(shown + "|")[0] > r.w - 20:
             shown = shown[1:]
         text(s, shown + caret, 28, (r.x + 10, r.y + 12))
-        text(s, "Enter = save   Esc = cancel", 18, (b.x + 22, b.bottom - 40), MUTED)
-        button(s, self.OK, "Save")
+        text(s, "Enter = %s   Esc = cancel" % self.ok_label.lower(), 18, (b.x + 22, b.bottom - 40), MUTED)
+        button(s, self.OK, self.ok_label)
         button(s, self.CANCEL, "Cancel")
 
 
+def collections():
+    c = load_settings().get("collections")
+    return [x for x in c if isinstance(x, str) and x] if isinstance(c, list) else []
+
+
+def add_collection(name):
+    c = collections()
+    if name and name not in c:
+        save_settings(collections=c + [name])
+
+
+def clean_collection(n):
+    return "".join(ch for ch in str(n or "") if ch.isprintable()).strip()[:24]
+
+
 class SavedGamesScreen:
-    """The list of saved games (main menu > Saved games)."""
-    ROW_Y, ROW_H, PER_PAGE = 120, 54, 9
+    """The saved games (main menu > Saved games), sorted into collections: All / Unsorted / your own."""
+    ROW_Y, ROW_H, PER_PAGE = 168, 54, 9
     BACK = pygame.Rect(80, 680, 200, 50)
     PREV = pygame.Rect(560, 680, 160, 50)
     NEXT = pygame.Rect(740, 680, 160, 50)
+    COLL_RENAME = pygame.Rect(690, 128, 100, 30)
+    COLL_DELETE = pygame.Rect(800, 128, 100, 30)
 
     def __init__(self, app):
         self.app = app
-        self.games, self.page, self.confirm = [], 0, None
+        self.all, self.games, self.page, self.confirm = [], [], 0, None
+        self.coll = None                       # None = All, "" = Unsorted, else a collection's name
+        self.colls, self.tab_off, self.confirm_coll = [], 0, False
 
     def open(self):
-        self.games, self.page, self.confirm = load_saved_games(), 0, None
+        self.page, self.confirm, self.confirm_coll = 0, None, False
+        self.refresh(reload=True)
         self.app.state = "saved"
+
+    def refresh(self, reload=False):
+        if reload:
+            self.all = load_saved_games()
+        for _, rec in self.all:
+            if rec.get("collection"):
+                add_collection(rec["collection"])
+        self.colls = collections()
+        if self.coll and self.coll not in self.colls:
+            self.coll = None
+        self.games = self.all if self.coll is None else \
+            [(p, r) for p, r in self.all if (r.get("collection") or "") == self.coll]
+        self.page = min(self.page, max(0, (len(self.games) - 1) // self.PER_PAGE))
+
+    def tabs(self):
+        """[(value, label, rect)]: All, Unsorted, up to 4 collections, > (more), + New."""
+        items = [(None, "All"), ("", "Unsorted")] + [(c, c) for c in self.colls[self.tab_off:self.tab_off + 4]]
+        out = [(v, l, pygame.Rect(80 + i * 122, 84, 114, 36)) for i, (v, l) in enumerate(items)]
+        x = 80 + len(out) * 122
+        if len(self.colls) > 4:
+            out.append(("\x00more", ">", pygame.Rect(x, 84, 40, 36)))
+            x += 48
+        out.append(("\x00new", "+ New", pygame.Rect(x, 84, 100, 36)))
+        return out
 
     def rows(self):
         start = self.page * self.PER_PAGE
         out = []
         for k, (path, rec) in enumerate(self.games[start:start + self.PER_PAGE]):
             y = self.ROW_Y + k * self.ROW_H
-            out.append((path, rec, pygame.Rect(80, y, 570, self.ROW_H - 8), pygame.Rect(660, y + 6, 115, 34),
-                        pygame.Rect(785, y + 6, 115, 34)))
+            out.append((path, rec, pygame.Rect(80, y, 480, self.ROW_H - 8), pygame.Rect(570, y + 6, 105, 34),
+                        pygame.Rect(685, y + 6, 105, 34), pygame.Rect(800, y + 6, 100, 34)))
         return out
+
+    def write(self, path, rec):
+        try:
+            write_record(path, rec)
+        except OSError as exc:
+            print("couldn't update the saved game:", exc)
+
+    def move_to(self, path, rec):
+        def ok(name):
+            c = clean_collection(name)
+            add_collection(c)
+            rec["collection"] = c
+            self.write(path, rec)
+            self.refresh()
+        self.app.prompt = TextPrompt("Move to collection (empty = Unsorted)", rec.get("collection") or "", ok, "Move")
+
+    def new_collection(self):
+        def ok(name):
+            c = clean_collection(name)
+            if c:
+                add_collection(c)
+                self.coll, self.page = c, 0
+                self.refresh()
+        self.app.prompt = TextPrompt("New collection name", "", ok, "Create")
+
+    def rename_collection(self):
+        old = self.coll
+
+        def ok(name):
+            c = clean_collection(name)
+            if not c or c == old:
+                return
+            for path, rec in self.all:
+                if rec.get("collection") == old:
+                    rec["collection"] = c
+                    self.write(path, rec)
+            names = []
+            for x in collections():
+                x = c if x == old else x
+                if x not in names:
+                    names.append(x)
+            save_settings(collections=names)
+            self.coll = c
+            self.refresh()
+        self.app.prompt = TextPrompt("Rename collection", old, ok, "Rename")
+
+    def delete_collection(self):
+        old = self.coll
+        for path, rec in self.all:
+            if rec.get("collection") == old:
+                rec["collection"] = ""
+                self.write(path, rec)
+        save_settings(collections=[x for x in collections() if x != old])
+        self.coll, self.confirm_coll = None, False
+        self.refresh()
 
     def click(self, pos):
         if self.BACK.collidepoint(pos):
             self.app.state = "menu"
             return
+        for v, _, r in self.tabs():
+            if r.collidepoint(pos):
+                self.confirm, self.confirm_coll = None, False
+                if v == "\x00more":
+                    self.tab_off = 0 if self.tab_off + 4 >= len(self.colls) else self.tab_off + 4
+                elif v == "\x00new":
+                    self.new_collection()
+                else:
+                    self.coll, self.page = v, 0
+                    self.refresh()
+                return
+        if self.coll:
+            if self.COLL_RENAME.collidepoint(pos):
+                self.confirm_coll = False
+                self.rename_collection()
+                return
+            if self.COLL_DELETE.collidepoint(pos):
+                if self.confirm_coll:
+                    self.delete_collection()
+                else:
+                    self.confirm_coll = True
+                return
+        self.confirm_coll = False
         pages = max(1, (len(self.games) + self.PER_PAGE - 1) // self.PER_PAGE)
         if self.PREV.collidepoint(pos) and self.page > 0:
             self.page -= 1
         elif self.NEXT.collidepoint(pos) and self.page < pages - 1:
             self.page += 1
-        for path, rec, row, rename, delete in self.rows():
+        for path, rec, row, move, rename, delete in self.rows():
+            if move.collidepoint(pos):
+                self.confirm = None
+                self.move_to(path, rec)
+                return
             if rename.collidepoint(pos):
                 self.confirm = None
                 self.app.prompt = TextPrompt("Rename saved game", rec.get("title") or auto_title(rec),
@@ -6735,8 +7088,9 @@ class SavedGamesScreen:
                         os.remove(path)
                     except OSError:
                         pass
-                    self.games = [g for g in self.games if g[0] != path]
+                    self.all = [g for g in self.all if g[0] != path]
                     self.confirm = None
+                    self.refresh()
                 else:
                     self.confirm = path
                 return
@@ -6751,50 +7105,160 @@ class SavedGamesScreen:
 
     def rename(self, path, rec, name):
         rec["title"] = name or auto_title(rec)
-        try:
-            write_record(path, rec)
-        except OSError as exc:
-            print("couldn't rename:", exc)
+        self.write(path, rec)
 
     def draw(self, s):
         s.fill(BG)
-        text(s, "SAVED GAMES", 64, (W // 2, 50), TEXT, center=True)
+        text(s, "SAVED GAMES", 56, (W // 2, 40), TEXT, center=True)
+        for v, label, r in self.tabs():
+            button(s, r, label if len(label) <= 11 else label[:10] + ".", v == self.coll)
         if not self.games:
-            text(s, "No saved games yet.", 34, (W // 2, 300), MUTED, center=True)
-            text(s, "Press Save when a game ends (or on a finished tournament match) to keep it here.", 22,
-                 (W // 2, 340), MUTED, center=True)
+            text(s, "No saved games yet." if self.coll is None else "Nothing in %s yet." % (self.coll or "Unsorted"),
+                 34, (W // 2, 330), MUTED, center=True)
+            text(s, "Press Save when a game ends (or in Game history) to keep it here." if self.coll is None else
+                 "Use Move on a game to put it in this collection.", 22, (W // 2, 370), MUTED, center=True)
         else:
-            text(s, "%d games - click one to replay it (2-player games get every move rated)" % len(self.games), 22,
-                 (80, 90), MUTED)
+            where = "" if self.coll is None else (self.coll or "Unsorted") + ": "
+            text(s, "%s%d games - click one to replay it" % (where, len(self.games)), 20, (80, 136), MUTED)
+        if self.coll:
+            button(s, self.COLL_RENAME, "Rename")
+            button(s, self.COLL_DELETE, "Delete?" if self.confirm_coll else "Delete", self.confirm_coll)
         mouse = mouse_pos()
-        for path, rec, row, rename, delete in self.rows():
+        for path, rec, row, move, rename, delete in self.rows():
             pygame.draw.rect(s, (44, 42, 39) if row.collidepoint(mouse) else (28, 26, 24), row, border_radius=8)
-            text(s, (rec.get("title") or auto_title(rec))[:40], 24, (row.x + 12, row.y + 4))
-            button(s, rename, "Rename")
+            text(s, (rec.get("title") or auto_title(rec))[:30], 24, (row.x + 12, row.y + 4))
             n_moves = len(rec.get("moves") or [e for e in rec.get("events", []) if e and e[0] == "m"])
             sub = "%s   %s   %s   %d moves%s" % (rec.get("date", ""), dict(VARIANTS).get(rec["variant"], ""),
                                                 rec.get("result", ""), n_moves,
                                                 "" if rec.get("analysis") or rec.get("kind") == 4 else
-                                                "  (not analyzed yet)")
-            text(s, sub[:72], 18, (row.x + 12, row.y + 27), MUTED)
-            an = rec.get("analysis") or []
-            x = row.right - 12
-            for name, col in reversed(REVIEW_CATS):            # blunders / misses / inaccuracies at a glance
-                if name not in ("Blunder", "Miss", "Mistake", "Inaccuracy", "Brilliant"):
-                    continue
-                c = sum(1 for a in an if a and a[0] == name)
-                if c:
-                    r = text(s, str(c), 20, (x, row.y + 6), col, right=True)
-                    x = r.x - 22
-                    draw_badge(s, name, (x + 10, row.y + 15), 8)
-                    x -= 8
+                                                "  (not analyzed)")
+            text(s, sub[:62], 17, (row.x + 12, row.y + 27), MUTED)
+            if self.coll is None and rec.get("collection"):
+                text(s, rec["collection"][:14], 18, (row.right - 10, row.y + 6), ACCENT, right=True)
+            else:
+                an = rec.get("analysis") or []
+                x = row.right - 12
+                for name, col in reversed(REVIEW_CATS):            # blunders / mistakes at a glance
+                    if name not in ("Blunder", "Miss", "Mistake", "Inaccuracy", "Brilliant"):
+                        continue
+                    c = sum(1 for a in an if a and a[0] == name)
+                    if c:
+                        r = text(s, str(c), 20, (x, row.y + 6), col, right=True)
+                        x = r.x - 22
+                        draw_badge(s, name, (x + 10, row.y + 15), 8)
+                        x -= 8
+            button(s, move, "Move")
+            button(s, rename, "Rename")
             button(s, delete, "Delete?" if self.confirm == path else "Delete", self.confirm == path)
         pages = max(1, (len(self.games) + self.PER_PAGE - 1) // self.PER_PAGE)
         if pages > 1:
-            text(s, "Page %d of %d" % (self.page + 1, pages), 22, (480, 696), MUTED, right=True)
+            text(s, "Page %d of %d" % (self.page + 1, pages), 22, (540, 696), MUTED, right=True)
             button(s, self.PREV, "Previous", enabled=self.page > 0)
             button(s, self.NEXT, "Next", enabled=self.page < pages - 1)
         button(s, self.BACK, "Back")
+
+
+OUT_COL = {"win": (130, 200, 110), "loss": (220, 120, 90), "draw": (200, 190, 120)}
+MODE_LABEL = {"bot": "vs bot", "lan": "LAN", "tournament": "tournament", "online": "online"}
+
+
+class HistoryScreen:
+    """Main menu > History: every finished game (the last 100), with the result and rating change."""
+    ROW_Y, ROW_H, PER_PAGE = 160, 54, 9
+    BACK = pygame.Rect(80, 680, 200, 50)
+    CLEAR = pygame.Rect(300, 680, 200, 50)
+    PREV = pygame.Rect(560, 680, 160, 50)
+    NEXT = pygame.Rect(740, 680, 160, 50)
+
+    def __init__(self, app):
+        self.app = app
+        self.items, self.page, self.confirm_clear = [], 0, False
+
+    def open(self):
+        self.items, self.page, self.confirm_clear = list(reversed(load_history())), 0, False
+        self.app.state = "history"
+
+    def rows(self):
+        start = self.page * self.PER_PAGE
+        return [(h, pygame.Rect(80, self.ROW_Y + k * self.ROW_H, 700, self.ROW_H - 8),
+                 pygame.Rect(790, self.ROW_Y + k * self.ROW_H + 6, 110, 34))
+                for k, h in enumerate(self.items[start:start + self.PER_PAGE])]
+
+    def click(self, pos):
+        if self.BACK.collidepoint(pos):
+            self.app.state = "menu"
+            return
+        if self.CLEAR.collidepoint(pos) and self.items:
+            if self.confirm_clear:
+                clear_history()
+                self.items, self.page, self.confirm_clear = [], 0, False
+            else:
+                self.confirm_clear = True
+            return
+        self.confirm_clear = False
+        pages = max(1, (len(self.items) + self.PER_PAGE - 1) // self.PER_PAGE)
+        if self.PREV.collidepoint(pos) and self.page > 0:
+            self.page -= 1
+        elif self.NEXT.collidepoint(pos) and self.page < pages - 1:
+            self.page += 1
+        for h, row, save in self.rows():
+            rec = h.get("rec")
+            if not isinstance(rec, dict):
+                continue
+            if save.collidepoint(pos):
+                self.app.save_record_prompt(dict(rec))
+                return
+            if row.collidepoint(pos):
+                self.app.open_record(dict(rec), None, "history")
+                return
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "GAME HISTORY", 64, (W // 2, 50), TEXT, center=True)
+        tally = {"win": 0, "loss": 0, "draw": 0}
+        for h in self.items:
+            if h.get("outcome") in tally:
+                tally[h["outcome"]] += 1
+        rated = ["%s %d (%d)" % (dict(VARIANTS)[v], rating_of(v), rating_rec(v)["n"]) for v in RATED_VARIANTS
+                 if rating_rec(v)["n"]]
+        text(s, "Ratings:  " + ("   ".join(rated) if rated else
+                               "none yet - play a rated LAN game (everyone starts at %d)" % START_RATING),
+             21, (80, 92), TEXT)
+        if self.items:
+            text(s, "%d recent games   -   %d won, %d lost, %d drawn   -   click one to replay it"
+                 % (len(self.items), tally["win"], tally["loss"], tally["draw"]), 20, (80, 122), MUTED)
+        else:
+            text(s, "No games yet.", 34, (W // 2, 330), MUTED, center=True)
+            text(s, "Every game you finish shows up here (the last %d)." % HISTORY_KEEP, 22, (W // 2, 370), MUTED,
+                 center=True)
+        mouse = mouse_pos()
+        for h, row, save in self.rows():
+            has_rec = isinstance(h.get("rec"), dict)
+            pygame.draw.rect(s, (44, 42, 39) if has_rec and row.collidepoint(mouse) else (28, 26, 24), row,
+                             border_radius=8)
+            res = {"win": "Won", "loss": "Lost", "draw": "Draw"}.get(h.get("outcome"), "")
+            if res:
+                text(s, res, 24, (row.x + 12, row.y + 4), OUT_COL[h["outcome"]])
+            text(s, ("vs " + str(h.get("opp", "?")))[:34], 24, (row.x + (86 if res else 12), row.y + 4))
+            if h.get("rated"):
+                d = int(h.get("delta", 0))
+                text(s, "%+d  (%s)" % (d, h.get("rating", "")), 22, (row.right - 12, row.y + 5),
+                     OUT_COL["win" if d >= 0 else "loss"], right=True)
+            elif h.get("mode") == "lan":
+                text(s, "unrated", 19, (row.right - 12, row.y + 7), MUTED, right=True)
+            sub = "%s   %s   %s   %s" % (h.get("date", ""), dict(VARIANTS).get(h.get("variant"), ""),
+                                         MODE_LABEL.get(h.get("mode"), ""), h.get("result", ""))
+            text(s, sub[:86], 18, (row.x + 12, row.y + 27), MUTED)
+            if has_rec:
+                button(s, save, "Save")
+        pages = max(1, (len(self.items) + self.PER_PAGE - 1) // self.PER_PAGE)
+        if pages > 1:
+            text(s, "Page %d of %d" % (self.page + 1, pages), 22, (540, 696), MUTED, right=True)
+            button(s, self.PREV, "Previous", enabled=self.page > 0)
+            button(s, self.NEXT, "Next", enabled=self.page < pages - 1)
+        button(s, self.BACK, "Back")
+        if self.items:
+            button(s, self.CLEAR, "Clear all?" if self.confirm_clear else "Clear history", self.confirm_clear)
 
 
 # ----------------------------------------------------------------------------
@@ -6835,6 +7299,7 @@ class RandomMatch:
     """LAN Play > Random match.  While searching, the game listens on port 5556 and checks every device on the
     local network for that port; two searchers that find each other play straight away over that connection."""
     LAN_BTN = pygame.Rect(600, 196, 300, 50)
+    RATED_BTN = pygame.Rect(W // 2 - 150, 430, 300, 40)
     BACK = pygame.Rect(80, 680, 200, 50)
     HELLO_TIMEOUT = 4.0
     port = RANDOM_PORT
@@ -6862,7 +7327,11 @@ class RandomMatch:
         self.status, self.status_ok = msg, ok
 
     def hello(self):
-        return {"type": "rq_hello", "proto": NET_PROTO, "id": self.uid, "name": my_name(), "variant": self.variant()}
+        m = {"type": "rq_hello", "proto": NET_PROTO, "id": self.uid, "name": my_name(), "variant": self.variant(),
+             "rated": rated_wanted()}
+        if rated_wanted():
+            m["rating"] = rating_of(self.variant())
+        return m
 
     # ---- start / stop
     def start_lan(self):
@@ -6885,12 +7354,14 @@ class RandomMatch:
         self.listener, self.incoming, self.out, self.mode = None, [], None, None
         self.say(msg)
 
-    def begin(self, peer, side, opp):
+    def begin(self, peer, side, opp, opp_rating=None):
         if isinstance(self.out, tuple) and self.out[0] is peer:
             self.out = None           # the game owns this connection now
         self.incoming = [(p, t) for p, t in self.incoming if p is not peer]
         self.stop("")
-        game = NetGame2P(self.app.glyphs, self.variant(), side, peer, opp, back_to="random")
+        ok = rated_wanted() and isinstance(opp_rating, (int, float)) and not isinstance(opp_rating, bool)
+        game = NetGame2P(self.app.glyphs, self.variant(), side, peer, opp, back_to="random",
+                         opp_rating=opp_rating if ok else None)
         self.app.inbox.decline_all()
         self.app.begin_net_game(game)
 
@@ -6952,7 +7423,8 @@ class RandomMatch:
                     self.incoming.remove(item)
                 continue
             self.incoming.remove(item)
-            if not self.valid_hello(m) or m.get("variant") != self.variant():
+            if not self.valid_hello(m) or m.get("variant") != self.variant() or \
+                    (m.get("rated") is True) != rated_wanted():
                 p.send({"type": "rq_no", "reason": "different game or mode"})
                 p.close()
                 continue
@@ -6965,15 +7437,18 @@ class RandomMatch:
                     self.out[0].close()
                 self.out = None
             side = random.choice((1, -1))
-            p.send({"type": "rq_ok", "side": -side, "name": my_name()})
-            return self.begin(p, side, clean_name(m.get("name", "")) or p.addr)
+            ok = {"type": "rq_ok", "side": -side, "name": my_name()}
+            if rated_wanted():
+                ok["rating"] = rating_of(self.variant())
+            p.send(ok)
+            return self.begin(p, side, clean_name(m.get("name", "")) or p.addr, m.get("rating"))
         # our own attempt
         if isinstance(self.out, tuple):
             p, since = self.out
             m = p.get()
             if m is not None:
                 if m.get("type") == "rq_ok" and m.get("side") in (1, -1):
-                    return self.begin(p, m["side"], clean_name(m.get("name", "")) or p.addr)
+                    return self.begin(p, m["side"], clean_name(m.get("name", "")) or p.addr, m.get("rating"))
                 p.close()
                 self.out = None                  # busy, different mode, or not a chess game: keep looking
             elif now - since > self.HELLO_TIMEOUT:
@@ -6999,6 +7474,8 @@ class RandomMatch:
         if self.BACK.collidepoint(pos):
             self.stop()
             self.app.state = "lan"
+        elif self.RATED_BTN.collidepoint(pos) and self.mode is None:
+            save_settings(rated=not rated_wanted())
         elif self.LAN_BTN.collidepoint(pos):
             if self.mode == "lan":
                 self.stop("Stopped searching.")
@@ -7028,6 +7505,9 @@ class RandomMatch:
              (80, 294), MUTED)
         button(s, self.LAN_BTN, "Stop searching" if self.mode == "lan" else "Find an opponent",
                self.mode == "lan", enabled=self.ok_variant())
+        if self.ok_variant():
+            button(s, self.RATED_BTN, "Rated (your rating %d)" % rating_of(self.app.variant) if rated_wanted()
+                   else "Unrated", rated_wanted(), enabled=self.mode is None)
         if self.status:
             text(s, self.status[:100], 24, (W // 2, 380), ACCENT if self.status_ok else ERR, center=True)
         button(s, self.BACK, "Back")
@@ -7082,11 +7562,13 @@ class App:
         self.tclient = None                # tournament we joined
         self.tview = TournamentView(self)
         self.saved_screen = SavedGamesScreen(self)
+        self.history_screen = HistoryScreen(self)
         self.random = RandomMatch(self)
         self.prompt = None                 # a TextPrompt (naming a saved game) drawn over everything
         self.name_edit = None              # the name being typed on the main menu, or None
         self.parked = None                 # your live tournament match while you look at the bracket
         self.inbox.open()                  # challenges can arrive at any time
+        settle_pending()                   # a rated game left unfinished last time counts as a loss
         pygame.key.set_repeat(400, 35)     # hold a key to repeat it (text boxes)
 
     # fullscreen (F11 or F; the window is scaled to fit, so the layout never changes)
@@ -7123,7 +7605,8 @@ class App:
 
     TOURN_RECT = pygame.Rect(80, 672, 190, 46)
     NAME_RECT = pygame.Rect(20, 16, 250, 40)
-    SAVED_RECT = pygame.Rect(W - 230, 64, 210, 40)
+    SAVED_RECT = pygame.Rect(W - 230, 64, 122, 40)
+    HISTORY_RECT = pygame.Rect(W - 102, 64, 82, 40)
     ANALYSIS_RECT = pygame.Rect(80 + 3 * 210, 222, 190, 48)
 
     def open_tournament(self):
@@ -7270,6 +7753,7 @@ class App:
         text(s, "PYGAME CHESS", 72, (W // 2, 60), TEXT, center=True)
         button(s, self.FS_RECT, "Fullscreen (F11)", self.is_fullscreen())
         button(s, self.SAVED_RECT, "Saved games")
+        button(s, self.HISTORY_RECT, "History")
         button(s, self.ANALYSIS_RECT, "Analysis board")
         if self.name_edit is None:
             button(s, self.NAME_RECT, "Name: " + my_name())
@@ -7318,6 +7802,9 @@ class App:
             self.name_edit = None
         if self.SAVED_RECT.collidepoint(pos):
             self.saved_screen.open()
+            return
+        if self.HISTORY_RECT.collidepoint(pos):
+            self.history_screen.open()
             return
         if self.ANALYSIS_RECT.collidepoint(pos):
             self.begin_net_game(AnalysisView(self.glyphs, self.variant))
@@ -7421,7 +7908,7 @@ class App:
                             self.lobby.cancel("")
                             self.lobby.stop_watch()
                             self.state = "menu"
-                        elif self.state in ("challenges", "tournament", "tsetup", "saved"):
+                        elif self.state in ("challenges", "tournament", "tsetup", "saved", "history"):
                             self.state = "menu"
                         elif self.state == "random":
                             self.random.stop()
@@ -7439,6 +7926,7 @@ class App:
                         pos = e.pos if self.state == "game" else (e.pos[0] - VIEW_DX, e.pos[1])   # menu screens
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
                          "saved": self.saved_screen.click, "random": self.random.click,
+                         "history": self.history_screen.click,
                          "game": self.game_click, "tournament": self.tview.click,
                          "tsetup": lambda pos: self.td.click(pos)}[self.state](pos)
                     elif e.button == 3 and self.state == "game":
@@ -7454,6 +7942,7 @@ class App:
                 self.tclient.pump()
             self.random.pump()
             if self.parked:                         # a set-aside tournament match keeps running
+                note_finished(self.parked)
                 self.parked.update()
                 if getattr(self.parked, "next_game", None):
                     old, self.parked = self.parked, self.parked.next_game
@@ -7474,6 +7963,8 @@ class App:
                 self.td.draw(self.view)
             elif self.state == "saved":
                 self.saved_screen.draw(self.view)
+            elif self.state == "history":
+                self.history_screen.draw(self.view)
             elif self.state == "random":
                 self.random.draw(self.view)
             elif self.state == "tournament":
@@ -7484,6 +7975,7 @@ class App:
                     old, self.game = self.game, self.game.next_game
                     if hasattr(self.game, "adopt_spectators"):
                         self.game.adopt_spectators(old)
+                note_finished(self.game)
                 self.screen.fill(BG)
                 self.game.draw(self.screen)
                 text(self.screen, "Enter = chat    F = fullscreen" if hasattr(self.game, "chat_key")
