@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 6;
+var PGC_VERSION = 7;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -1847,7 +1847,7 @@ const NAV = [["|<", R(760, 596, 100, 40)], ["<", R(867, 596, 100, 40)], [">", R(
 class Replay2 extends Game2 {
   constructor(rec, back) {
     super(rec.variant, E.ELOS[0], 1);
-    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.all = rec.moves.map(m => m.slice());
+    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.all = rec.moves.map(m => m.slice()); this.isReplay = true;
     this.texts = rec.texts || this.notation(); this.idx = 0; this.scroll = 0; this.title = rec.title || "Replay - " + TITLES[rec.variant];
     this.analysis = rec.analysis && rec.analysis.length === this.all.length ? rec.analysis : null;
     if (!this.analysis && this.all.length) {             // not analysed yet: do it now (the ratings fill in as you look)
@@ -1955,7 +1955,7 @@ class Replay4 extends Game4 {
   constructor(rec, back) {
     const seat = 0;
     super(rec.variant, rec.elo || 900, !!rec.teams, seat);
-    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.human = -1; this.rot = 0;
+    this.rec = rec; this.backTo = back; this.savedId = rec.id || null; this.human = -1; this.rot = 0; this.isReplay = true;
     this.events = rec.events.filter(e => Array.isArray(e) && e.length); this.names = rec.names || ["Red", "Blue", "Yellow", "Green"];
     this.title = (rec.title || "Replay - 4 Player").slice(0, 22); this.goto(0);
   }
@@ -1998,7 +1998,7 @@ class Replay4 extends Game4 {
 class Analysis extends Game2 {
   constructor(variant, board, returnTo) {
     super(variant.startsWith("4p") ? "normal" : variant, E.ELOS[0], 1);
-    this.two = true; this.returnTo = returnTo; this.title = "Analysis board";
+    this.two = true; this.returnTo = returnTo; this.title = "Analysis board"; this.isReplay = true;
     this.edit = false; this.tool = null; this.editSide = 1; this.message = ""; this.undoStack = []; this.redoStack = []; this.showArrow = true;
     this.over = null; this.eval = null; this.anEngine = new Engine();
     if (board) { const b = board.copy(); b.history = [b.key()]; this.board = b; }
@@ -2121,42 +2121,224 @@ class Analysis extends Game2 {
 // ---------------------------------------------------------------------------------------------------------------
 // Saved games list
 // ---------------------------------------------------------------------------------------------------------------
-class SavedList {
-  constructor() { this.menuLike = true; this.page = 0; this.confirm = null; this.games = savedGames().slice().reverse(); }
+// ---------------------------------------------------------------------------------------------------------------
+// Ratings (Elo, one per 2-player variant, for rated online games) and the game history
+// ---------------------------------------------------------------------------------------------------------------
+const RATED_VARIANTS = ["normal", "blitz", "military", "army", "fullarmy"], START_RATING = 1200;
+const VLABEL = v => TITLES[v] || ({"4p": "4 Player", "4pmil": "4P Army", "4parmy": "4P Military", "4pfull": "4P Full Military"})[v] || v;
+function ratingRec(v) { const r = (settings.ratings || {})[v]; return r && typeof r.r === "number" ? r : {r: START_RATING, n: 0}; }
+const ratingOf = v => ratingRec(v).r;
+function eloDelta(my, opp, score, games) { const k = games < 10 ? 40 : 24; return Math.round(k * (score - 1 / (1 + Math.pow(10, (opp - my) / 400)))); }
+function applyRating(v, opp, score) {
+  const cur = Object.assign({}, ratingRec(v)), d = eloDelta(cur.r, opp, score, cur.n);
+  cur.r = Math.max(100, cur.r + d); cur.n++;
+  settings.ratings = Object.assign({}, settings.ratings || {}, {[v]: cur}); saveSettings();
+  return d;
+}
+// A rated game counts as a loss until it ends normally, so closing the page mid-game can't dodge a loss.
+function ratedStarted(g) { settings.rated_pending = {variant: g.variant, opp: g.oppRating, name: g.oppName, date: dateStr()}; saveSettings(); }
+function settlePending() {
+  const p = settings.rated_pending;
+  if (!p || !RATED_VARIANTS.includes(p.variant)) return;
+  delete settings.rated_pending; saveSettings();
+  const d = applyRating(p.variant, +p.opp || START_RATING, 0);
+  addHistory({date: p.date || dateStr(), variant: p.variant, kind: 2, mode: "online", opp: String(p.name || "?"), result: "Left a rated game", outcome: "loss", rated: true, delta: d, rating: ratingOf(p.variant), rec: null});
+}
+const historyList = () => store.get("history", []);
+function addHistory(h) {
+  h.id = "h" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const list = historyList(); list.push(h);
+  if (!store.set("history", list.slice(-100))) store.set("history", list.slice(-30).map((x, i, a) => i < a.length - 10 ? Object.assign({}, x, {rec: null}) : x));
+}
+// win / loss / draw for the player on this device ("" when it doesn't apply, e.g. two players on one device)
+function outcome2(result, me) {
+  const r = String(result || "");
+  if (/draw|stalemate/i.test(r)) return "draw";
+  if (/you win|opponent resigned|opponent disconnected|opponent ran out/i.test(r)) return "win";
+  if (/you resigned|you lost/i.test(r)) return "loss";
+  const w = /(White|Black) wins/.exec(r);
+  if (w && me) return (w[1] === "White") === (me === 1) ? "win" : "loss";
+  return "";
+}
+function outcome4(g) {
+  const r = String(g.result || "");
+  if (/you win|you won/i.test(r)) return "win";
+  if (/draw/i.test(r)) return "draw";
+  const who = E.PLAYER_NAMES[g.human];
+  if (who && new RegExp("\\b" + who + "\\b[^-]*\\bwin").test(r)) return "win";
+  return r ? "loss" : "";
+}
+// called every frame for the games on screen: notes each finished game in the history once
+function noteFinished(g) {
+  if (!g || !g.result || g.histDone || !g.record || g.isReplay || g.spectator || g.dead) return;
+  g.histDone = true;
+  const four = g instanceof Game4, rec = g.record();
+  const nMoves = four ? (rec.events || []).filter(e => e[0] === "m").length : (rec.moves || []).length;
+  if (!nMoves && !g.rated) return;
+  const h = {date: dateStr(), variant: g.variant, kind: four ? 4 : 2, rec, result: String(g.result).slice(0, 70), rated: false};
+  if (four) { h.mode = g.net ? (g.tournament ? "tournament" : "online") : "bot"; h.opp = g.net ? (rec.names || []).filter((n, i) => i !== g.human).join(", ") : "bots " + g.elo; h.outcome = outcome4(g); }
+  else {
+    h.mode = g.net ? (g.tournament ? "tournament" : "online") : g.two ? "local" : "bot";
+    h.opp = g.net ? g.oppName : g.two ? "2 players" : "Bot " + g.elo;
+    h.outcome = g.two ? "" : outcome2(g.result, g.human);
+  }
+  if (g.rated) {
+    if (settings.rated_pending) { delete settings.rated_pending; saveSettings(); }
+    if (nMoves < 2 || !h.outcome) { h.result += "  (aborted - unrated)"; }
+    else {
+      const before = ratingOf(g.variant), d = applyRating(g.variant, g.oppRating, {win: 1, draw: 0.5, loss: 0}[h.outcome]);
+      Object.assign(h, {rated: true, delta: d, rating: ratingOf(g.variant)});
+      g.ratingNote = "Rating " + before + " -> " + h.rating + " (" + (d >= 0 ? "+" : "") + d + ")";
+      toast(VLABEL(g.variant) + " rating: " + before + " -> " + h.rating + " (" + (d >= 0 ? "+" : "") + d + ")", 7);
+      if (g.chatAdd) g.chatAdd(null, g.ratingNote, MUTED);
+    }
+  }
+  addHistory(h);
+}
+
+const OUT_COL = {win: "rgb(130,200,110)", loss: "rgb(220,120,90)", draw: "rgb(200,190,120)"};
+class HistoryList {
+  constructor() { this.menuLike = true; this.page = 0; this.items = historyList().slice().reverse(); this.confirmClear = false; }
   back() { setScreen(new Menu()); }
+  rows() { return this.items.slice(this.page * 9, this.page * 9 + 9).map((h, k) => { const y = 160 + k * 54; return [h, R(80, y, 700, 46), R(790, y + 6, 110, 34)]; }); }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    if (inR(R(300, 680, 200, 50), p)) {
+      if (this.confirmClear) { store.set("history", []); this.items = []; this.page = 0; this.confirmClear = false; } else this.confirmClear = true;
+      return;
+    }
+    this.confirmClear = false;
+    const pages = Math.max(1, Math.ceil(this.items.length / 9));
+    if (inR(R(560, 680, 160, 50), p) && this.page > 0) this.page--;
+    else if (inR(R(740, 680, 160, 50), p) && this.page < pages - 1) this.page++;
+    for (const [h, row, save] of this.rows()) {
+      if (!h.rec) continue;
+      if (inR(save, p)) {
+        const rec = Object.assign({}, h.rec);
+        prompt.show("Save game", autoTitle(rec), name => { rec.title = name || autoTitle(rec); saveRecord(rec); toast("Saved to Saved games"); });
+        return;
+      }
+      if (inR(row, p)) { const rec = Object.assign({}, h.rec); setScreen(h.kind === 4 ? new Replay4(rec, () => new HistoryList()) : new Replay2(rec, () => new HistoryList())); return; }
+    }
+  }
+  draw() {
+    text("GAME HISTORY", 64, W / 2, 50, TEXT, {center: true});
+    const tally = {win: 0, loss: 0, draw: 0}; for (const h of this.items) if (tally[h.outcome] !== undefined) tally[h.outcome]++;
+    const rated = RATED_VARIANTS.filter(v => ratingRec(v).n > 0).map(v => TITLES[v].replace(" Chess", "") + " " + ratingOf(v) + " (" + ratingRec(v).n + ")");
+    text("Ratings:  " + (rated.length ? rated.join("   ") : "none yet - play a rated online game (everyone starts at " + START_RATING + ")"), 21, 80, 92, TEXT);
+    text(this.items.length ? this.items.length + " recent games   -   " + tally.win + " won, " + tally.loss + " lost, " + tally.draw + " drawn   -   click one to replay it" : "", 20, 80, 122, MUTED);
+    if (!this.items.length) { text("No games yet.", 34, W / 2, 330, MUTED, {center: true}); text("Every game you finish shows up here (the last 100).", 22, W / 2, 370, MUTED, {center: true}); }
+    for (const [h, row, save] of this.rows()) {
+      rrect(row, h.rec && inR(row, mousePos()) ? "rgb(44,42,39)" : "rgb(28,26,24)", 8);
+      const res = h.outcome ? {win: "Won", loss: "Lost", draw: "Draw"}[h.outcome] : "";
+      if (res) text(res, 24, row.x + 12, row.y + 4, OUT_COL[h.outcome]);
+      text(("vs " + h.opp).slice(0, 34), 24, row.x + (res ? 86 : 12), row.y + 4);
+      if (h.rated) text((h.delta >= 0 ? "+" : "") + h.delta + "  (" + h.rating + ")", 22, row.x + row.w - 12, row.y + 5, h.delta >= 0 ? OUT_COL.win : OUT_COL.loss, {right: true});
+      else if (h.mode === "online") text("unrated", 19, row.x + row.w - 12, row.y + 7, MUTED, {right: true});
+      text((h.date + "   " + VLABEL(h.variant) + "   " + {bot: "vs bot", online: "online", local: "2 players", tournament: "tournament"}[h.mode] + "   " + h.result).slice(0, 86), 18, row.x + 12, row.y + 27, MUTED);
+      if (h.rec) button(save, "Save");
+    }
+    const pages = Math.max(1, Math.ceil(this.items.length / 9));
+    if (pages > 1) { text("Page " + (this.page + 1) + " of " + pages, 22, 540, 696, MUTED, {right: true}); button(R(560, 680, 160, 50), "Previous", false, this.page > 0); button(R(740, 680, 160, 50), "Next", false, this.page < pages - 1); }
+    button(R(80, 680, 200, 50), "Back");
+    if (this.items.length) button(R(300, 680, 200, 50), this.confirmClear ? "Clear all?" : "Clear history", this.confirmClear);
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Saved games, sorted into collections
+// ---------------------------------------------------------------------------------------------------------------
+const collections = () => store.get("collections", []);
+function addCollection(name) { const c = collections(); if (name && !c.includes(name)) { c.push(name); store.set("collections", c); } }
+const cleanColl = n => String(n || "").replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 24);
+class SavedList {
+  constructor(coll = null) { this.menuLike = true; this.page = 0; this.confirm = null; this.confirmColl = false; this.coll = coll; this.tabOff = 0; this.refresh(); }
+  refresh() {
+    const all = savedGames().slice().reverse();
+    for (const g of all) if (g.collection) addCollection(g.collection);
+    this.colls = collections();
+    if (this.coll && !this.colls.includes(this.coll)) this.coll = null;
+    this.games = this.coll === null ? all : all.filter(g => (g.collection || "") === this.coll);
+    this.page = Math.min(this.page, Math.max(0, Math.ceil(this.games.length / 9) - 1));
+  }
+  back() { setScreen(new Menu()); }
+  tabs() {                                          // [value, label, rect]: All, Unsorted, the collections, + New
+    const list = [[null, "All"], ["", "Unsorted"]], shown = this.colls.slice(this.tabOff, this.tabOff + 4);
+    for (const c of shown) list.push([c, c]);
+    const out = list.map(([v, l], i) => [v, l, R(80 + i * 122, 84, 114, 36)]);
+    let x = 80 + out.length * 122;
+    if (this.colls.length > 4) { out.push(["more", ">", R(x, 84, 40, 36)]); x += 48; }
+    out.push(["new", "+ New", R(x, 84, 100, 36)]);
+    return out;
+  }
   rows() {
-    return this.games.slice(this.page * 9, this.page * 9 + 9).map((g, k) => { const y = 120 + k * 54; return [g, R(80, y, 560, 46), R(650, y + 6, 115, 34), R(775, y + 6, 115, 34)]; });
+    return this.games.slice(this.page * 9, this.page * 9 + 9).map((g, k) => { const y = 168 + k * 54; return [g, R(80, y, 480, 46), R(570, y + 6, 105, 34), R(685, y + 6, 105, 34), R(800, y + 6, 100, 34)]; });
+  }
+  moveTo(g) {
+    prompt.show("Move to collection (type a name; leave empty for Unsorted)", g.collection || "", name => {
+      const c = cleanColl(name); if (c) addCollection(c);
+      updateSaved(g.id, {collection: c}); this.refresh(); toast(c ? "Moved to " + c : "Moved to Unsorted");
+    });
   }
   click(p) {
     if (inR(R(80, 680, 200, 50), p)) return this.back();
+    for (const [v, , r] of this.tabs()) if (inR(r, p)) {
+      this.confirm = null; this.confirmColl = false;
+      if (v === "more") { this.tabOff = this.tabOff + 4 >= this.colls.length ? 0 : this.tabOff + 4; return; }
+      if (v === "new") { prompt.show("New collection name", "", name => { const c = cleanColl(name); if (!c) return; addCollection(c); this.coll = c; this.page = 0; this.refresh(); }); return; }
+      this.coll = v; this.page = 0; this.refresh(); return;
+    }
+    if (this.coll) {
+      if (inR(R(690, 128, 100, 30), p)) {
+        const old = this.coll;
+        prompt.show("Rename collection", old, name => {
+          const c = cleanColl(name); if (!c || c === old) return;
+          const list = savedGames(); for (const g of list) if (g.collection === old) g.collection = c; writeSaved(list);
+          store.set("collections", collections().map(x => x === old ? c : x).filter((x, i, a) => a.indexOf(x) === i)); this.coll = c; this.refresh();
+        });
+        return;
+      }
+      if (inR(R(800, 128, 100, 30), p)) {
+        if (!this.confirmColl) { this.confirmColl = true; return; }
+        const old = this.coll, list = savedGames(); for (const g of list) if (g.collection === old) g.collection = ""; writeSaved(list);
+        store.set("collections", collections().filter(x => x !== old)); this.coll = null; this.confirmColl = false; this.refresh(); toast("Collection removed - its games are in Unsorted"); return;
+      }
+    }
+    this.confirmColl = false;
     const pages = Math.max(1, Math.ceil(this.games.length / 9));
     if (inR(R(560, 680, 160, 50), p) && this.page > 0) this.page--;
     else if (inR(R(740, 680, 160, 50), p) && this.page < pages - 1) this.page++;
-    for (const [g, row, ren, del] of this.rows()) {
-      if (inR(ren, p)) { this.confirm = null; prompt.show("Rename saved game", g.title || autoTitle(g), name => { updateSaved(g.id, {title: name || autoTitle(g)}); this.games = savedGames().slice().reverse(); }); return; }
+    for (const [g, row, mv, ren, del] of this.rows()) {
+      if (inR(mv, p)) { this.confirm = null; this.moveTo(g); return; }
+      if (inR(ren, p)) { this.confirm = null; prompt.show("Rename saved game", g.title || autoTitle(g), name => { updateSaved(g.id, {title: name || autoTitle(g)}); this.refresh(); }); return; }
       if (inR(del, p)) {
-        if (this.confirm === g.id) { writeSaved(savedGames().filter(x => x.id !== g.id)); this.games = savedGames().slice().reverse(); this.confirm = null; }
+        if (this.confirm === g.id) { writeSaved(savedGames().filter(x => x.id !== g.id)); this.confirm = null; this.refresh(); }
         else this.confirm = g.id;
         return;
       }
-      if (inR(row, p)) { const fresh = savedGames().find(x => x.id === g.id) || g; setScreen(g.kind === 4 ? new Replay4(fresh) : new Replay2(fresh)); return; }
+      if (inR(row, p)) { const fresh = savedGames().find(x => x.id === g.id) || g, coll = this.coll; setScreen(g.kind === 4 ? new Replay4(fresh, () => new SavedList(coll)) : new Replay2(fresh, () => new SavedList(coll))); return; }
     }
     this.confirm = null;
   }
   draw() {
-    text("SAVED GAMES", 64, W / 2, 50, TEXT, {center: true});
-    if (!this.games.length) { text("No saved games yet.", 34, W / 2, 300, MUTED, {center: true}); text("Press Save when a game ends to keep it here.", 22, W / 2, 340, MUTED, {center: true}); }
-    else text(this.games.length + " games (in this browser) - click one to replay it", 22, 80, 90, MUTED);
-    for (const [g, row, ren, del] of this.rows()) {
+    text("SAVED GAMES", 56, W / 2, 40, TEXT, {center: true});
+    for (const [v, l, r] of this.tabs()) button(r, l.length > 11 ? l.slice(0, 10) + "." : l, v === this.coll);
+    const where = this.coll === null ? "" : this.coll === "" ? "Unsorted: " : this.coll + ": ";
+    if (!this.games.length) {
+      text(this.coll === null ? "No saved games yet." : "Nothing in " + (this.coll || "Unsorted") + " yet.", 34, W / 2, 330, MUTED, {center: true});
+      text(this.coll === null ? "Press Save when a game ends (or in Game history) to keep it here." : "Use Move on a game to put it in this collection.", 22, W / 2, 370, MUTED, {center: true});
+    } else text(where + this.games.length + " games (in this browser) - click one to replay it", 20, 80, 136, MUTED);
+    if (this.coll) { button(R(690, 128, 100, 30), "Rename"); button(R(800, 128, 100, 30), this.confirmColl ? "Delete?" : "Delete", this.confirmColl); }
+    for (const [g, row, mv, ren, del] of this.rows()) {
       rrect(row, inR(row, mousePos()) ? "rgb(44,42,39)" : "rgb(28,26,24)", 8);
-      text((g.title || autoTitle(g)).slice(0, 40), 24, row.x + 12, row.y + 4);
+      text((g.title || autoTitle(g)).slice(0, 32), 24, row.x + 12, row.y + 4);
+      if (this.coll === null && g.collection) text(g.collection.slice(0, 14), 18, row.x + row.w - 10, row.y + 6, ACCENT, {right: true});
       const n = g.kind === 4 ? g.events.filter(e => e[0] === "m").length : g.moves.length;
-      text(((g.date || "") + "   " + (TITLES[g.variant] || ({"4p": "4 Player", "4pmil": "4P Army", "4parmy": "4P Military", "4pfull": "4P Full Military"})[g.variant] || "") + "   " +
-            (g.result || "") + "   " + n + " moves" + (g.kind !== 4 && !g.analysis ? "  (not analyzed yet)" : "")).slice(0, 72), 18, row.x + 12, row.y + 27, MUTED);
-      button(ren, "Rename"); button(del, this.confirm === g.id ? "Delete?" : "Delete", this.confirm === g.id);
+      text(((g.date || "") + "   " + VLABEL(g.variant) + "   " + (g.result || "") + "   " + n + " moves" + (g.kind !== 4 && !g.analysis ? "  (not analyzed)" : "")).slice(0, 62), 17, row.x + 12, row.y + 27, MUTED);
+      button(mv, "Move"); button(ren, "Rename"); button(del, this.confirm === g.id ? "Delete?" : "Delete", this.confirm === g.id);
     }
     const pages = Math.max(1, Math.ceil(this.games.length / 9));
-    if (pages > 1) { text("Page " + (this.page + 1) + " of " + pages, 22, 480, 696, MUTED, {right: true}); button(R(560, 680, 160, 50), "Previous", false, this.page > 0); button(R(740, 680, 160, 50), "Next", false, this.page < pages - 1); }
+    if (pages > 1) { text("Page " + (this.page + 1) + " of " + pages, 22, 540, 696, MUTED, {right: true}); button(R(560, 680, 160, 50), "Previous", false, this.page > 0); button(R(740, 680, 160, 50), "Next", false, this.page < pages - 1); }
     button(R(80, 680, 200, 50), "Back");
   }
 }
@@ -2194,7 +2376,8 @@ class Menu {
   click(p) {
     if (inR(R(20, 16, 250, 40), p)) { prompt.show("Your name", settings.name, n => { settings.name = n.slice(0, 16); saveSettings(); }); return; }
     if (inR(R(W - 230, 16, 210, 40), p)) { toggleFullscreen(); return; }
-    if (inR(R(W - 230, 64, 210, 40), p)) { setScreen(new SavedList()); return; }
+    if (inR(R(W - 230, 64, 122, 40), p)) { setScreen(new SavedList()); return; }
+    if (inR(R(W - 102, 64, 82, 40), p)) { setScreen(new HistoryList()); return; }
     if (inR(R(710, 222, 190, 48), p)) { setScreen(new Analysis(menuState.variant, null, null)); return; }
     if (inR(R(500, 222, 190, 48), p)) { setScreen(app.lobby); return; }
     if (inR(R(80, 670, 220, 50), p)) { setScreen(app.inbox); return; }
@@ -2216,7 +2399,8 @@ class Menu {
     text("PYGAME CHESS", 72, W / 2, 60, TEXT, {center: true});
     button(R(20, 16, 250, 40), "Name: " + myName());
     button(R(W - 230, 16, 210, 40), "Fullscreen (F11)", !!document.fullscreenElement);
-    button(R(W - 230, 64, 210, 40), "Saved games");
+    button(R(W - 230, 64, 122, 40), "Saved games");
+    button(R(W - 102, 64, 82, 40), "History");
     button(R(710, 222, 190, 48), "Analysis board");
     button(R(500, 222, 190, 48), "Online play");
     app.inbox.drawButton(R(80, 670, 220, 50));
@@ -2387,9 +2571,9 @@ const Online = {
   onError(peer, err) {
     const type = (err && err.type) || "", msg = String((err && err.message) || err);
     this.diag("PeerJS error: " + type + " - " + msg);
-    if (type === "peer-unavailable") {              // a code we dialled isn't online
-      const m = /pgc-([a-z0-9]{3}-[a-z0-9]{3})/.exec(msg);
-      for (const [code, d] of [...this.dials]) if (!m || m[1] === code) d.fail("Nobody is online with code " + code);
+    if (type === "peer-unavailable") {              // an id we dialled isn't online
+      const m = /(pgc-[A-Za-z0-9_-]+)/.exec(msg);
+      for (const [id, d] of [...this.dials]) if (!m || m[1] === id) d.fail(d.offline);
       return;
     }
     if (this.peer !== peer) return;
@@ -2427,20 +2611,24 @@ const Online = {
     setTimeout(() => { if (!done) { done = true; try { dc.close(); } catch (e) {} } }, DIAL_WAIT);
   },
   dial(code) {
+    if (code === this.code()) return Promise.reject("That's your own code");
+    return this.dialPeer("pgc-" + code, code, DIAL_WAIT, "Nobody is online with code " + code,
+                         "Couldn't connect to " + code + " - your networks may block it (playing by IP address still works)");
+  },
+  dialPeer(id, label, wait, offline, timeout) {
     return new Promise(async (resolve, reject) => {
-      if (code === this.code()) { reject("That's your own code"); return; }
       if (!this.supported()) { reject("This browser can't make direct connections (no WebRTC)"); return; }
       if (!await this.ready()) { reject(this.error || "Codes unavailable: can't reach the PeerJS service (IP addresses still work)"); return; }
       let dc;
-      try { dc = this.peer.connect("pgc-" + code, {serialization: "raw", reliable: true}); } catch (e) { dc = null; }
-      if (!dc) { reject("Couldn't start a connection to " + code); return; }
+      try { dc = this.peer.connect(id, {serialization: "raw", reliable: true}); } catch (e) { dc = null; }
+      if (!dc) { reject("Couldn't start a connection to " + label); return; }
       let done = false;
-      const end = () => { done = true; clearTimeout(timer); if (this.dials.get(code) === d) this.dials.delete(code); };
-      const d = {fail: why => { if (done) return; end(); try { dc.close(); } catch (e) {} reject(why); }};
-      this.dials.set(code, d);
-      const timer = setTimeout(() => d.fail("Couldn't connect to " + code + " - your networks may block it (playing by IP address still works)"), DIAL_WAIT);
-      dc.on("open", () => { if (done) return; end(); this.diag("connected to " + code); const c = this.wrap(dc, code); c.startKeepalive(); resolve(c); });
-      dc.on("error", e => { this.diag("connection to " + code + " failed: " + ((e && e.message) || e)); d.fail("Couldn't connect to " + code); });
+      const end = () => { done = true; clearTimeout(timer); if (this.dials.get(id) === d) this.dials.delete(id); };
+      const d = {offline, fail: why => { if (done) return; end(); try { dc.close(); } catch (e) {} reject(why); }};
+      this.dials.set(id, d);
+      const timer = setTimeout(() => d.fail(timeout), wait);
+      dc.on("open", () => { if (done) return; end(); this.diag("connected to " + label); const c = this.wrap(dc, label); c.startKeepalive(); resolve(c); });
+      dc.on("error", e => { this.diag("connection to " + label + " failed: " + ((e && e.message) || e)); d.fail("Couldn't connect to " + label); });
     });
   },
 };
@@ -2586,16 +2774,19 @@ const SpecHostMixin = {
 
 // ---- a 2-player online game -----------------------------------------------------------------------------------
 class NetGame2 extends Game2 {
-  constructor(variant, side, peer, oppName, backTo = "online") {
+  constructor(variant, side, peer, oppName, backTo = "online", opts = {}) {
     super(variant, E.ELOS[0], side);
     this.two = false; this.human = side; this.flip = side === -1; this.net = true;
     this.peer = peer; this.oppName = String(oppName); this.backTo = backTo;
+    this.rated = !!opts.rated && RATED_VARIANTS.includes(variant) && Number.isFinite(opts.oppRating);
+    this.oppRating = this.rated ? Math.round(opts.oppRating) : null; this.rematchRating = null;
+    if (this.rated) { this.title += " - rated"; ratedStarted(this); }
     this.chatInit(); this.specInit(); this.specEvents = [];
     this.oppLabel = "Opp"; this.title += " (online)"; this.hint = "Rematch to play again with colors swapped, or go back";
     this.rematchMe = this.rematchThem = false; this.nextGame = null; this.flagSince = null;
   }
   back() { leaveGame(this); }
-  subtitle() { return ("vs " + this.oppName.slice(0, 12) + " (" + this.peer.addr + ")").slice(0, 34) + this.watchingNote(); }
+  subtitle() { return ("vs " + this.oppName.slice(0, 12) + " (" + (this.rated ? this.oppRating : this.peer.addr) + ")").slice(0, 34) + this.watchingNote(); }
   color(s) { return s === 1 ? "White" : "Black"; }
   names() { return this.human === 1 ? [myName(), this.oppName] : [this.oppName, myName()]; }
   clockObj() { return {"1": Math.round(this.clock[1] * 100) / 100, "-1": Math.round(this.clock[-1] * 100) / 100}; }
@@ -2625,7 +2816,7 @@ class NetGame2 extends Game2 {
     if (!this.peer.alive) { this.chatAdd(null, "(not sent - opponent disconnected)", C_MUTED); return; }
     this.peer.send({type: "chat", text: msg}); this.chatAdd("You", msg, ME_COLOR);
   }
-  close() { this.resign(); this.specPump(); this.specClose(); this.peer.close(); }
+  close() { this.resign(); noteFinished(this); this.specPump(); this.specClose(); this.peer.close(); }
   handle(msg) {
     const t = msg.type;
     if (t === "move") {
@@ -2638,7 +2829,7 @@ class NetGame2 extends Game2 {
     } else if (t === "resign") { if (!this.result) this.result = "Opponent resigned - you win!"; }
     else if (t === "timeout") { if (!this.result) { this.clock[-this.human] = 0; this.result = this.color(-this.human) + " ran out of time - " + this.color(this.human) + " wins!"; } }
     else if (t === "over") { if (!this.result) this.result = String(msg.text || "Match over").slice(0, 60); }
-    else if (t === "rematch") this.rematchThem = true;
+    else if (t === "rematch") { this.rematchThem = true; this.rematchRating = Number.isFinite(msg.rating) ? msg.rating : null; }
     else if (t === "chat") { const c = cleanChat(msg.text); if (c) this.chatAdd(this.oppName.slice(0, 12), c, OPP_COLOR); }
     else if (t === "_closed") { if (!this.result) this.result = "Opponent disconnected"; this.rematchThem = false; this.chatAdd(null, this.oppName.slice(0, 12) + " disconnected", C_MUTED); }
   }
@@ -2647,7 +2838,10 @@ class NetGame2 extends Game2 {
     this.specPump();
     for (;;) {
       if (this.rematchMe && this.rematchThem && this.peer.alive) {
-        if (!this.nextGame) { this.nextGame = new NetGame2(this.variant, -this.human, this.peer, this.oppName, this.backTo); this.nextGame.inheritChat(this); }
+        if (!this.nextGame) {
+          const opts = this.rated && this.rematchRating !== null ? {rated: true, oppRating: this.rematchRating} : {};
+          this.nextGame = new NetGame2(this.variant, -this.human, this.peer, this.oppName, this.backTo, opts); this.nextGame.inheritChat(this);
+        }
         break;
       }
       const msg = this.peer.get();
@@ -2670,7 +2864,7 @@ class NetGame2 extends Game2 {
     return [["Menu", R(760, 650, 205, 40)], ["Rematch", R(975, 650, 205, 40)], ["Flip board", R(760, 700, 205, 40)], ["Resign", R(975, 700, 205, 40)]];
   }
   press(label) {
-    if (label === "Rematch") { if (this.result && !this.rematchMe && this.peer.alive) { this.rematchMe = true; this.peer.send({type: "rematch"}); } }
+    if (label === "Rematch") { if (this.result && !this.rematchMe && this.peer.alive) { this.rematchMe = true; noteFinished(this); this.peer.send({type: "rematch", rating: ratingOf(this.variant)}); } }
     else if (label === "Menu") this.back();
     else if (label === "Flip board") this.flip = !this.flip;
     else if (label === "Resign") this.resign();
@@ -2952,7 +3146,7 @@ function describeChallenge(m) {
     const seat = m.seat, host = m.host_seat || 0, ally = m.teams && seat === (host + 2) % 4;
     return label + (m.teams ? " 2v2" : "") + " - you'd be " + PLAYER_NAMES[seat] + (ally ? ", their ally" : "") + " (host is " + PLAYER_NAMES[host] + ")";
   }
-  return label + " - you'd play " + (m.host_side === 1 ? "White" : "Black");
+  return label + " - you'd play " + (m.host_side === 1 ? "White" : "Black") + (m.rated && Number.isFinite(m.rating) ? "  -  rated (they're " + Math.round(m.rating) + ", you're " + ratingOf(m.variant) + ")" : "  -  unrated");
 }
 function validChallenge(m) {
   if (m.type !== "challenge" || m.proto !== NET_PROTO) return false;
@@ -2963,7 +3157,7 @@ const describeTinvite = m => "Tournament: " + VARIANT_LABEL[m.variant] + (m.team
 const validTinvite = m => m.proto === NET_PROTO && (LAN_VARIANTS.has(m.variant) || LAN4_VARIANTS.has(m.variant)) && [1, 2, 3, 4].includes(m.rounds) && Number.isInteger(m.slot);
 
 // ---- the app's online state ------------------------------------------------------------------------------------
-const app = {lobby: null, inbox: null, td: null, tclient: null, tview: null, parked: null};
+const app = {lobby: null, inbox: null, td: null, tclient: null, tview: null, parked: null, finder: null};
 function screenFor(name) { return {online: app.lobby, challenges: app.inbox, tournament: app.tview}[name] || new Menu(); }
 function beginNetGame(g) { setScreen(g); }
 function switchGame(g) {
@@ -3025,6 +3219,7 @@ class Lobby {
     this.active = true; this.cVariant = menuState.variant; this.cTeams = menuState.teams && is4(this.cVariant);
     const side = menuState.side === "random" || menuState.side === "two" ? E.choice(["white", "black"]) : menuState.side;
     this.cSide = side === "white" ? 1 : -1; this.cSeat = menuState.side4 === "random" ? Math.floor(Math.random() * 4) : 0;
+    this.cRated = settings.rated !== false && RATED_VARIANTS.includes(this.cVariant);
     for (const s of this.slots) s.reset();
     this.say("Sending challenge" + (used.length > 1 ? "s" : "") + "...");
     for (const i of used) {
@@ -3043,6 +3238,7 @@ class Lobby {
   challengeMsg(i) {
     const m = {type: "challenge", proto: NET_PROTO, name: myName(), variant: this.cVariant};
     if (is4(this.cVariant)) Object.assign(m, {seat: this.seatOf(i), host_seat: this.cSeat, teams: this.cTeams}); else m.host_side = -this.cSide;
+    if (this.cRated) Object.assign(m, {rated: true, rating: ratingOf(this.cVariant)});
     return m;
   }
   cancel(status = "Challenge cancelled.") { for (const s of this.slots) { if (s.peer) s.peer.send({type: "cancel"}); s.reset(); } this.active = false; this.say(status || ""); }
@@ -3104,6 +3300,7 @@ class Lobby {
         const t = msg.type;
         if (t === "accept" && slot.state === "waiting") {
           slot.state = "accepted"; slot.name = String(msg.name || slot.peer.addr).slice(0, 20); slot.note = "Accepted - " + slot.name;
+          slot.rating = Number.isFinite(msg.rating) ? msg.rating : null;
           if (!four) { this.start2(slot); return; }
         } else if (t === "decline") {
           const reason = msg.reason || "declined";
@@ -3124,7 +3321,8 @@ class Lobby {
     else if (states.length) { this.cancel("Nobody accepted the challenge."); this.statusColor = ERR; }
   }
   start2(slot) {
-    const g = new NetGame2(this.cVariant, this.cSide, slot.peer, slot.name, "online");
+    const opts = this.cRated && slot.rating !== null && slot.rating !== undefined ? {rated: true, oppRating: slot.rating} : {};
+    const g = new NetGame2(this.cVariant, this.cSide, slot.peer, slot.name, "online", opts);
     slot.reset(true); this.cancel(""); app.inbox.declineAll(); beginNetGame(g);
   }
   start4() {
@@ -3143,7 +3341,9 @@ class Lobby {
     if (inR(R(80, 690, 200, 46), p)) return this.back();
     if (inR(R(300, 690, 240, 46), p)) return setScreen(app.inbox);
     if (inR(R(560, 690, 220, 46), p)) return openTournament();
+    if (inR(R(800, 690, 180, 46), p)) return setScreen(app.finder);
     if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off" || Online.state === "elsewhere") Online.start(); else Online.stop(); return; }
+    if (inR(R(740, 156, 180, 36), p) && !this.active && !is4(menuState.variant)) { settings.rated = settings.rated === false; saveSettings(); return; }
     if (inR(R(250, 584, 380, 44), p) && !this.watch.state) return this.edit(this.watch, "Watch: address or code of a player in the game");
     if (inR(R(650, 584, 190, 44), p)) { if (this.watch.state) this.stopWatch("Stopped."); else this.startWatch(); return; }
     if (inR(R(250, 636, 380, 44), p) && !this.join.state) return this.edit(this.join, "Join a tournament: the organizer's address or code");
@@ -3172,6 +3372,10 @@ class Lobby {
       what = VARIANT_LABEL[v] + (teams ? " (Teams 2v2)" : "") + ", you play " + color;
     } else what = VARIANT_LABEL[v] + ", you play " + (this.active ? (this.cSide === 1 ? "White" : "Black") : {white: "White", black: "Black", random: "a random color", two: "a random color"}[menuState.side]);
     text("Your challenge:  " + what, 24, 80, 160, TEXT);
+    if (!is4(v)) {
+      const rated = this.active ? this.cRated : settings.rated !== false;
+      button(R(740, 156, 180, 36), rated ? "Rated (" + ratingOf(v) + ")" : "Unrated", rated, !this.active);
+    }
     text("(change the variant" + (is4(v) ? ", color, teams and bot Elo" : " and side") + " in the main menu)", 19, 80, 186, MUTED);
     text(is4(v) ? "The other players: a browser's code or a Python player's IP address  (empty = bot)" : "Opponent: a browser's code (like k3m-9q2) or a Python player's IP address", 21, 80, 220, MUTED);
     const n = this.nSlots();
@@ -3196,6 +3400,7 @@ class Lobby {
     button(R(80, 690, 200, 46), "Back");
     app.inbox.drawButton(R(300, 690, 240, 46));
     button(R(560, 690, 220, 46), "Tournament");
+    button(R(800, 690, 180, 46), "Find a match", app.finder.state !== "idle");
   }
 }
 function onlineHeader(x, y) {
@@ -3266,11 +3471,12 @@ class Inbox {
       this.entries.splice(this.entries.indexOf(e), 1); this.declineAll();
       app.tclient = new TClient(e.peer, m); setScreen(app.tview); return;
     }
-    e.peer.send({type: "accept", name: myName()});
+    const rated = !is4(m.variant) && !!m.rated && Number.isFinite(m.rating);
+    e.peer.send(rated ? {type: "accept", name: myName(), rating: ratingOf(m.variant)} : {type: "accept", name: myName()});
     const who = String(m.name || e.peer.addr).slice(0, 20);
     if (is4(m.variant)) { this.joined = e; return; }
     this.entries.splice(this.entries.indexOf(e), 1); this.declineAll();
-    beginNetGame(new NetGame2(m.variant, m.host_side, e.peer, who, "challenges"));
+    beginNetGame(new NetGame2(m.variant, m.host_side, e.peer, who, "challenges", rated ? {rated: true, oppRating: m.rating} : {}));
   }
   start4(e, msg) {
     const m = e.msg, names = msg.names;
@@ -3862,7 +4068,144 @@ function openTournament() {
 }
 
 // ---- per frame ----------------------------------------------------------------------------------------------
-app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView();
+// ---- matchmaking: a few shared queue codes per mode on the PeerJS service ---------------------------------------
+// Someone waiting holds a queue code (like pgc-mm-normal-r-0); a searcher first tries to reach anyone holding one,
+// and if nobody is there, holds the lowest free one and waits.  Holders of a higher code keep checking the lower ones,
+// so two people who started at the same moment still find each other.
+const MM_SLOTS = 4, MM_WAIT = window.__pgcMmWait || 9000;
+const waitMsg = (conn, types, ms) => new Promise(res => {
+  const t0 = performance.now();
+  const tick = () => {
+    for (let m = conn.get(); m; m = conn.get()) { if (types.includes(m.type)) { res(m); return; } if (m.type === "_closed") { res(null); return; } }
+    if (performance.now() - t0 > ms || !conn.alive) { res(null); return; }
+    setTimeout(tick, 100);
+  };
+  tick();
+});
+const cleanCode = c => CODE_RE.test(String(c || "")) ? String(c) : "match";
+class MatchFinder {
+  constructor() {
+    this.menuLike = true; this.state = "idle"; this.status = ""; this.statusColor = MUTED; this.run = 0;
+    this.holder = null; this.slot = -1; this.variant = null; this.rated = true; this.lowTimer = null; this.since = 0; this.pendingHello = false; this.scanning = false;
+  }
+  qid(k) { return "pgc-mm-" + this.variant + "-" + (this.rated ? "r" : "u") + "-" + k; }
+  say(m, c = MUTED) { this.status = m; this.statusColor = c; }
+  back() { setScreen(app.lobby); }
+  busyElsewhere() { return !!((screen && screen.net && !screen.result && !screen.spectator) || app.tclient || (app.td && app.td.phase !== "setup") || app.parked || app.inbox.joined); }
+  start() {
+    if (this.state !== "idle") return;
+    const v = menuState.variant;
+    if (is4(v)) { this.say("Matchmaking is for 2-player modes - pick one in the main menu.", ERR); return; }
+    if (!Online.supported()) { this.say("This browser can't make direct connections (no WebRTC).", ERR); return; }
+    this.variant = v; this.rated = settings.rated !== false; this.state = "searching"; this.since = performance.now();
+    this.say("Going online...");
+    this.search(++this.run, MM_SLOTS, true);
+  }
+  cancel(msg = "Stopped searching.", color = MUTED) { this.run++; this.state = "idle"; this.pendingHello = false; clearTimeout(this.lowTimer); this.release(true); this.say(msg, color); }
+  release(destroy) { const h = this.holder; this.holder = null; this.slot = -1; if (h) try { if (destroy) h.destroy(); else h.disconnect(); } catch (e) {} }
+  async search(run, upto, claim) {
+    if (!await Online.ready()) { if (run === this.run) this.cancel(Online.error || "Can't reach the PeerJS service.", ERR); return; }
+    if (run !== this.run) return;
+    if (claim) this.say("Looking for someone waiting for " + VARIANT_LABEL[this.variant] + (this.rated ? " (rated)" : " (unrated)") + "...");
+    this.scanning = true;
+    const tries = [];
+    for (let k = 0; k < upto; k++) tries.push(Online.dialPeer(this.qid(k), "match", MM_WAIT, "empty", "timeout").then(c => ({k, c}), e => ({k, e})));
+    let won = false;
+    const res = await Promise.all(tries.map(t => t.then(async r => {        // talk to whoever answers first
+      if (r.c) { if (!won && run === this.run && this.state === "searching" && !this.pendingHello && await this.hello(r.c, run)) won = true; else r.c.close(); }
+      return r;
+    })));
+    this.scanning = false;
+    if (won) return;
+    const free = res.filter(r => r.e === "empty").map(r => r.k).sort((x, y) => x - y)[0];
+    if (!claim || run !== this.run || this.state !== "searching") return;
+    if (free === undefined) { this.say("The queue is busy - trying again..."); setTimeout(() => { if (run === this.run) this.search(run, MM_SLOTS, true); }, 2500 + Math.random() * 2000); return; }
+    this.claim(run, free);
+  }
+  async hello(c, run) {
+    this.pendingHello = true;
+    c.send(Object.assign({type: "mm_hello", proto: NET_PROTO, name: myName(), variant: this.variant, rated: this.rated, code: Online.code()}, this.rated ? {rating: ratingOf(this.variant)} : {}));
+    const m = await waitMsg(c, ["mm_ok", "mm_busy"], 6000);
+    this.pendingHello = false;
+    if (!m || m.type !== "mm_ok" || (m.you !== 1 && m.you !== -1) || run !== this.run || this.state !== "searching") return false;
+    c.addr = cleanCode(m.code);
+    return this.matched(c, m.you, m.name, this.rated && Number.isFinite(m.rating) ? m.rating : null);
+  }
+  claim(run, k) {
+    const peer = new Peer(this.qid(k), {...peerServer(), key: "peerjs", pingInterval: 4000, config: {iceServers: PEER_ICE}, debug: window.__pgcPeerDebug || 0});
+    this.holder = peer; this.slot = k;
+    const retry = ms => { if (this.holder === peer) { this.holder = null; this.slot = -1; } try { peer.destroy(); } catch (e) {} if (run === this.run) setTimeout(() => { if (run === this.run && this.state === "searching") this.search(run, MM_SLOTS, true); }, ms); };
+    peer.on("open", () => {
+      if (this.holder !== peer || run !== this.run) return;
+      Online.diag("waiting in the match queue as " + this.qid(k));
+      this.say("Waiting for an opponent - you're in the queue."); this.checkLower(run);
+    });
+    peer.on("error", err => {
+      if (this.holder !== peer) return;
+      const t = (err && err.type) || "";
+      if (t === "unavailable-id") retry(200 + Math.random() * 600);                   // someone took it a moment before us
+      else if (["network", "socket-error", "socket-closed", "server-error"].includes(t)) retry(3000);
+    });
+    peer.on("disconnected", () => { if (this.holder === peer && run === this.run && this.state === "searching") try { peer.reconnect(); } catch (e) { retry(3000); } });
+    peer.on("connection", dc => this.incoming(dc, run));
+  }
+  checkLower(run) {                                  // holding a higher queue code: keep checking the lower ones
+    clearTimeout(this.lowTimer);
+    this.lowTimer = setTimeout(async () => {
+      if (run !== this.run || this.state !== "searching") return;
+      if (this.slot > 0 && !this.scanning && !this.pendingHello) await this.search(run, this.slot, false);
+      if (run === this.run && this.state === "searching") this.checkLower(run);
+    }, 6000 + Math.random() * 3000);
+  }
+  incoming(dc, run) {
+    const go = async () => {
+      const c = Online.wrap(dc, "match"); c.startKeepalive();
+      const m = await waitMsg(c, ["mm_hello"], 6000);
+      const ok = m && m.proto === NET_PROTO && m.variant === this.variant && !!m.rated === this.rated && run === this.run &&
+                 this.state === "searching" && !this.pendingHello && !this.busyElsewhere();
+      if (!ok) { if (m) c.send({type: "mm_busy"}); setTimeout(() => c.close(), 300); return; }
+      const mine = E.choice([1, -1]), rated = this.rated && Number.isFinite(m.rating);
+      c.addr = cleanCode(m.code);
+      c.send(Object.assign({type: "mm_ok", you: -mine, name: myName(), code: Online.code()}, rated ? {rating: ratingOf(this.variant)} : {}));
+      this.matched(c, mine, m.name, rated ? m.rating : null);
+    };
+    if (dc.open) go(); else dc.on("open", go);
+  }
+  matched(conn, side, name, rating) {
+    if (this.busyElsewhere()) { conn.close(); this.cancel("Stopped searching - you're in another game."); return false; }
+    this.run++; this.state = "idle"; clearTimeout(this.lowTimer); this.release(false); this.say("");
+    app.inbox.declineAll();
+    const opts = rating !== null && rating !== undefined ? {rated: true, oppRating: rating} : {};
+    const g = new NetGame2(this.variant, side, conn, String(name || "Opponent").slice(0, 20), "online", opts);
+    switchGame(g); toast("Match found - you play " + (side === 1 ? "White" : "Black"), 5);
+    return true;
+  }
+  click(p) {
+    if (inR(R(80, 690, 200, 46), p)) return this.back();
+    if (inR(R(300, 690, 200, 46), p)) return setScreen(new HistoryList());
+    if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off" || Online.state === "elsewhere") Online.start(); else { this.cancel(); Online.stop(); } return; }
+    if (inR(R(80, 236, 200, 46), p) && this.state === "idle") { settings.rated = settings.rated === false; saveSettings(); return; }
+    if (inR(R(W / 2 - 130, 320, 260, 60), p)) { if (this.state === "idle") this.start(); else this.cancel(); }
+  }
+  key(e) { if (e.key === "Enter") { if (this.state === "idle") this.start(); return true; } return false; }
+  draw() {
+    text("FIND A MATCH", 64, W / 2, 46, TEXT, {center: true});
+    onlineHeader(80, 100);
+    const v = this.state === "idle" ? menuState.variant : this.variant, rated = this.state === "idle" ? settings.rated !== false : this.rated;
+    text("Mode:  " + VARIANT_LABEL[v] + (is4(v) ? "  - matchmaking is for 2-player modes" : "") + "   (change it in the main menu)", 24, 80, 186, is4(v) ? ERR : TEXT);
+    button(R(80, 236, 200, 46), rated ? "Rated" : "Unrated", rated, this.state === "idle");
+    if (!is4(v)) text(rated ? "Your " + VARIANT_LABEL[v] + " rating: " + ratingOf(v) + "  (" + ratingRec(v).n + " rated games)" : "Unrated: your rating won't change", 22, 300, 248, MUTED);
+    button(R(W / 2 - 130, 320, 260, 60), this.state === "idle" ? "Find an opponent" : "Cancel", this.state !== "idle", !(this.state === "idle" && is4(v)));
+    if (this.state === "searching") { const t = Math.floor((performance.now() - this.since) / 1000); text("Searching  " + Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"), 26, W / 2, 402, ACCENT, {center: true}); }
+    if (this.status) for (const [k, l] of wrap(this.status, 22, 880).slice(0, 2).entries()) text(l, 22, W / 2, 440 + k * 24, this.statusColor, {center: true});
+    let y = 520;
+    for (const l of wrap("You're paired with another browser searching for the same mode - rated players only with rated, unrated with unrated. Rated games change both players' ratings (everyone starts at " + START_RATING + "); leaving a rated game counts as a loss. You can play bots while you wait: the game opens as soon as someone is found.", 20, 840))
+    { text(l, 20, 80, y, MUTED); y += 24; }
+    button(R(80, 690, 200, 46), "Back"); button(R(300, 690, 200, 46), "Game history");
+  }
+}
+
+app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder();
 function netTick() {
   app.lobby.pump(); app.inbox.pump();
   if (app.td) app.td.pump();
@@ -3876,6 +4219,7 @@ function netAfter() {
   if (screen && screen.nextGame) { const old = screen, g = old.nextGame; old.nextGame = null; screen = g; if (g.adoptSpectators && !g.spectator) g.adoptSpectators(old); }
 }
 function netOverlay() {
+  if (app.finder.state === "searching" && screen !== app.finder) text("Searching for a " + VARIANT_LABEL[app.finder.variant] + " match...", 18, WIN_W - 22, 3, ACCENT, {right: true});
   const n = app.inbox.ready().length;
   if (app.inbox.unseen && n && screen !== app.inbox) text(n + " new challenge" + (n > 1 ? "s" : "") + " - open Challenges from the menu", 18, 22, 3, ACCENT);
   const tch = app.td && app.td.phase !== "setup" ? app.td.chat : app.tclient ? app.tclient.chat : null;
@@ -3885,13 +4229,14 @@ function netOverlay() {
     if (cd) { rrect(R(20 + BOARD_PX / 2 - 170, 52, 340, 40), "rgba(20,20,20,0.88)", 10); text(cd, 28, 20 + BOARD_PX / 2, 72, TEXT, {center: true}); }
   }
 }
+settlePending();
 if (settings.online && Online.supported()) setTimeout(() => Online.start(), 500);
 document.addEventListener("visibilitychange", () => Online.wake());
 window.addEventListener("pageshow", () => Online.wake());
 window.addEventListener("focus", () => Online.wake());
 setInterval(() => {                                   // a hidden tab gets no animation frames: keep the games running
   if (!document.hidden) return;
-  try { netTick(); if (screen.update) screen.update(); netAfter(); } catch (e) { console.error(e); }
+  try { netTick(); if (screen.update) screen.update(); netAfter(); noteFinished(screen); if (app.parked) noteFinished(app.parked); } catch (e) { console.error(e); }
 }, 250);
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3904,6 +4249,7 @@ function frame() {
     netTick();
     if (screen.update) screen.update();
     netAfter();
+    noteFinished(screen); if (app.parked) noteFinished(app.parked);
     ctx.setTransform(scale * (window.devicePixelRatio || 1), 0, 0, scale * (window.devicePixelRatio || 1), 0, 0);
     ctx.fillStyle = BG; ctx.fillRect(0, 0, WIN_W, H);
     if (screen.menuLike) { ctx.save(); ctx.translate(VIEW_DX, 0); screen.draw(); ctx.restore(); }
@@ -3917,7 +4263,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__pgc = {E, toast, app, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+window.__pgc = {E, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
 if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
 })();
 
