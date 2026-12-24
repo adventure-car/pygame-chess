@@ -56,11 +56,27 @@ LEVELS = {
     1100: (2, 40, 0.00, 2.0),
     1300: (3, 20, 0.00, 2.5),
     1500: (5, 0, 0.00, 3.0),
+    # 1700+ use the stronger search (deep_choose): transposition table, killer moves, late-move reductions
+    1700: (6, 0, 0.00, 3.0),
+    1900: (7, 0, 0.00, 4.0),
+    2100: (8, 0, 0.00, 5.0),
+    2300: (10, 0, 0.00, 6.0),
+    2500: (16, 0, 0.00, 7.5),
 }
 # 4-player bots: elo -> (noise in points, random-move chance)
 LEVELS4 = {100: (10, 0.6), 300: (7, 0.3), 500: (5, 0.1), 700: (3.5, 0.03),
-           900: (2.5, 0), 1100: (1.6, 0), 1300: (1.0, 0), 1500: (0.5, 0)}
+           900: (2.5, 0), 1100: (1.6, 0), 1300: (1.0, 0), 1500: (0.5, 0),
+           1700: (0.35, 0), 1900: (0.25, 0), 2100: (0.15, 0), 2300: (0.08, 0), 2500: (0.0, 0)}
 ELOS = sorted(LEVELS)
+
+
+def level(table, elo):
+    """The settings for the nearest strength (a game made by another version may name one this copy lacks)."""
+    try:
+        elo = int(elo)
+    except (TypeError, ValueError):
+        elo = 900
+    return table[min(table, key=lambda e: abs(e - elo))]
 
 
 def roll_path(f, t, width):
@@ -582,8 +598,124 @@ def negamax(b, depth, alpha, beta, ply, ctx):
     return best
 
 
+TT_MAX = 400000
+
+
+def tactical(b, m):
+    """Captures, promotions, en passant and the special Military moves: never reduced, searched first."""
+    return b.sq[m[1]] != 0 or (m[2] != 0 and m[2] not in (2, 3))
+
+
+def deep_negamax(b, depth, alpha, beta, ply, ctx):
+    """Alpha-beta with a transposition table, killer / history move ordering, principal-variation search,
+    late-move reductions and check extensions: the engine of the 1700+ bots."""
+    color = b.turn
+    in_check = b.attacked(b.kings[color], -color)
+    if in_check and ply < 24:
+        depth += 1
+    if depth <= 0:
+        return qsearch(b, alpha, beta, ctx, 2 if b.army else 4)
+    ctx.nodes += 1
+    if ctx.nodes & 1023 == 0 and time.time() > ctx.deadline:
+        raise Timeout
+    key = b.key()
+    ent = ctx.tt.get(key)
+    tt_move = None
+    if ent is not None:
+        e_depth, flag, val, tt_move = ent
+        if e_depth >= depth and abs(val) < MATE - 1000:
+            if flag == 0 or (flag == 1 and val >= beta) or (flag == -1 and val <= alpha):
+                return val
+    moves = b.pseudo(color)
+    b.order(moves)
+    killers = ctx.killers.get(ply, ())
+    hist = ctx.hist
+    if tt_move is not None or killers:
+        def k(m):
+            if m == tt_move:
+                return 0
+            if tactical(b, m):
+                return 1
+            if m in killers:
+                return 2
+            return 3 + 1.0 / (2 + hist.get(m, 0))
+        moves.sort(key=k)
+    a0, best, best_m, legal = alpha, -INF, None, 0
+    for m in moves:
+        quiet = not tactical(b, m)
+        u = b.make(m)
+        if b.attacked(b.kings[color], -color):
+            b.unmake(u)
+            continue
+        legal += 1
+        if legal == 1:
+            s = -deep_negamax(b, depth - 1, -beta, -alpha, ply + 1, ctx)
+        else:
+            r = 1 if (quiet and legal > 3 and depth >= 3 and not in_check and m not in killers) else 0
+            if r and legal > 10 and depth >= 5:
+                r = 2
+            s = -deep_negamax(b, depth - 1 - r, -alpha - 1, -alpha, ply + 1, ctx)
+            if s > alpha and (r or s < beta):
+                s = -deep_negamax(b, depth - 1, -beta, -alpha, ply + 1, ctx)
+        b.unmake(u)
+        if s > best:
+            best, best_m = s, m
+        if best > alpha:
+            alpha = best
+        if alpha >= beta:
+            if quiet:
+                ks = ctx.killers.setdefault(ply, [])
+                if m not in ks:
+                    ks.insert(0, m)
+                    del ks[2:]
+                hist[m] = hist.get(m, 0) + depth * depth
+            break
+    if legal == 0:
+        return -MATE + ply if in_check else 0
+    if len(ctx.tt) > TT_MAX:
+        ctx.tt.clear()
+    ctx.tt[key] = (depth, 1 if best >= beta else (-1 if best <= a0 else 0), best, best_m)
+    return best
+
+
+def deep_choose(b, legal, depth_max, tlimit):
+    """Iterative deepening with the stronger search; returns the best move found in the time."""
+    ctx = Ctx()
+    ctx.tt, ctx.killers, ctx.hist = {}, {}, {}
+    ctx.deadline = time.time() + tlimit
+    order = list(legal)
+    best_m = order[0]
+    for d in range(1, depth_max + 1):
+        alpha, cur_best, cur_m = -INF, -INF, None
+        try:
+            for n, m in enumerate(order):
+                u = b.make(m)
+                try:
+                    if n == 0:
+                        s = -deep_negamax(b, d - 1, -INF, INF, 1, ctx)
+                    else:
+                        s = -deep_negamax(b, d - 1, -alpha - 1, -alpha, 1, ctx)
+                        if s > alpha:
+                            s = -deep_negamax(b, d - 1, -INF, -alpha, 1, ctx)
+                finally:
+                    b.unmake(u)
+                if s > cur_best:
+                    cur_best, cur_m = s, m
+                    alpha = max(alpha, s)
+        except Timeout:
+            if cur_m is not None and cur_m != order[0] and cur_best > -INF:
+                best_m = cur_m              # a move already proved better than the last best at this depth
+            break
+        best_m = cur_m
+        order.remove(cur_m)
+        order.insert(0, cur_m)
+        if abs(cur_best) > MATE - 100 or time.time() > ctx.deadline - tlimit * 0.45:
+            break                           # a forced mate, or the next depth wouldn't finish in time
+    return best_m
+
+
 def choose_move(b, elo, tlimit):
-    depth_max, noise, rand_p, _ = LEVELS[elo]
+    depth_max, noise, rand_p, _ = level(LEVELS, elo)
     legal = b.legal()
     if not legal:
         return None
@@ -593,6 +725,8 @@ def choose_move(b, elo, tlimit):
         return random.choice(legal)
     random.shuffle(legal)
     b.order(legal)
+    if depth_max > LEVELS[1500][0]:                # 1700 and up
+        return deep_choose(b, legal, depth_max, tlimit)
     color = b.turn
     quick = []                                   # static look at every move: fallback if the search runs out of time
     for m in legal:
@@ -1002,7 +1136,7 @@ class Board4:
 
 
 def bot4_move(b, p, elo, legal):
-    noise, rand_p = LEVELS4[elo]
+    noise, rand_p = level(LEVELS4, elo)
     if random.random() < rand_p:
         return random.choice(legal)
     attacked_from = {}
@@ -1791,12 +1925,18 @@ class PlanMixin:
 
 
 class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
+    coach = False                          # bot games with the menu's Coach option: rate each move, allow Undo
+    UNDO_BTN = pygame.Rect(760, 600, 205, 40)
+
     def __init__(self, glyphs, variant, elo, side):
         self.g = glyphs
         self.variant, self.elo = variant, elo
         self.army = variant in ("army", "fullarmy")
-        self.board = Board({"military": "military", "army": "army", "fullarmy": "fullarmy"}.get(variant, "normal"))
+        self.board_kind = {"military": "military", "army": "army", "fullarmy": "fullarmy"}.get(variant, "normal")
+        self.board = Board(self.board_kind)
         self.human = side
+        self.coach_notes = {}              # ply -> (rating, pawns lost, better move text, better move) when coached
+        self.gen = 0                       # bumped by Undo: bot moves / coach notes for the old position are dropped
         self.flip = side == -1
         self.sel, self.sel_moves = None, []
         self.last = None
@@ -1910,6 +2050,8 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
     def play(self, m):
         b = self.board
         mover = b.turn
+        if self.coach and mover == self.human:
+            self.coach_rate(m)
         self.moves.append(m)
         f, t, fl = m
         p = b.sq[f]
@@ -1969,6 +2111,76 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
         elif not b.military and b.insufficient():
             self.result = "Draw - insufficient material"
 
+    # coach
+    def coach_rate(self, m):
+        """Rate the move the player is about to make, in the background (shown as soon as it's ready)."""
+        ply, before, gen = len(self.moves), self.board.copy(), self.gen
+        last_to = self.last[1] if self.last else None
+        if in_book(self.variant, self.moves + [m], ply):
+            self.coach_notes[ply] = ("Book", 0, "", None)
+            return
+        self.coach_notes[ply] = None                       # analysing
+
+        def work():
+            try:
+                cat, loss, best_txt, best_m, _ = classify_move(before, m, 0.5, last_to)
+                note = (cat, loss, best_txt, best_m)
+            except Exception as exc:
+                print("coach error:", exc)
+                note = ("", 0, "", None)
+            if gen == self.gen and not self.dead:
+                self.coach_notes[ply] = note
+        threading.Thread(target=work, daemon=True).start()
+
+    def coach_last(self):
+        """(ply, note) of the player's latest move, or None."""
+        plies = [k for k in self.coach_notes if k < len(self.moves)]
+        if not plies:
+            return None
+        k = max(plies)
+        return k, self.coach_notes[k]
+
+    def undo(self):
+        """Take back the player's last move (and the bot's reply)."""
+        first_human = 0 if self.human == 1 else 1
+        k = len(self.moves) - 1
+        while k >= 0 and k % 2 != first_human:
+            k -= 1
+        if k < 0:
+            return
+        self.gen += 1                                     # a bot move or coach note still being worked out is dropped
+        keep = self.moves[:k]
+        b = Board(self.board_kind)
+        for m in keep:
+            b.make(m)
+            b.history.append(b.key())
+        self.board, self.moves, self.log = b, keep, self.log[:k]
+        self.last = tuple(keep[-1][:2]) if keep else None
+        self.legal = b.legal()
+        self.result, self.review, self.show_review = None, None, False
+        self.thinking, self.bot_done, self.bot_move = False, False, None
+        self.anim = None
+        self.saved_path = None
+        self.coach_notes = {p: n for p, n in self.coach_notes.items() if p < k}
+        self.cancel()
+        self.tick = time.time()
+
+    def draw_coach(self, s):
+        """The latest rating as a badge on the square the piece went to."""
+        last = self.coach_last()
+        if not last or not last[1] or not last[1][0]:
+            return
+        ply, (cat, loss, best_txt, best_m) = last
+        x, y = self.sq_to_xy(self.moves[ply][1])
+        draw_badge(s, cat, (x + self.cell - self.cell // 6, y + self.cell // 6), max(9, self.cell // 6))
+
+    def coach_arrow(self):
+        """The better move as an arrow, while the player's rated move is still the latest one of theirs."""
+        last = self.coach_last()
+        if last and last[1] and last[1][0] not in GOOD_CATS and last[1][3]:
+            return tuple(last[1][3][:2])
+        return None
+
     def resign(self):
         if not self.result:
             self.result = "You resigned"
@@ -1998,7 +2210,7 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
             self.cancel()
 
     def time_limit(self):
-        tl = LEVELS[self.elo][3]
+        tl = level(LEVELS, self.elo)[3]
         if self.blitz:
             c = self.clock[-self.human]
             tl = min(tl, max(0.15, c / 30 + self.inc * 0.5))
@@ -2022,7 +2234,7 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
             return
         if turn != self.human and not self.thinking:
             self.thinking, self.bot_done, self.bot_move, self.bot_start = True, False, None, now
-            b, elo, tl = self.board.copy(), self.elo, self.time_limit()
+            b, elo, tl, gen = self.board.copy(), self.elo, self.time_limit(), self.gen
 
             def work():
                 try:
@@ -2030,7 +2242,8 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
                 except Exception as exc:  # never let the bot thread die silently
                     print("bot error:", exc)
                     mv = None
-                self.bot_move, self.bot_done = mv, True
+                if gen == self.gen:                       # not undone meanwhile
+                    self.bot_move, self.bot_done = mv, True
             threading.Thread(target=work, daemon=True).start()
         elif self.thinking and self.bot_done and now - self.bot_start > 0.3:
             self.thinking = False
@@ -2065,7 +2278,16 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
         draw_cooldowns(s, b.cd, self.center, cell, hidden)
         qsq = {self.sel} if (self.army and self.sel is not None and abs(b.sq[self.sel]) == QUEEN) else frozenset()
         draw_markers(s, self.sel_moves, self.center, cell, lambda t: b.sq[t] != 0, qsq, 100)
-        self.draw_arrows(s)
+        better = self.coach_arrow() if self.coach else None
+        if better:
+            mine = self.arrows
+            self.arrows = mine | {better}
+            self.draw_arrows(s)
+            self.arrows = mine
+        else:
+            self.draw_arrows(s)
+        if self.coach and not self.anim:
+            self.draw_coach(s)
         for c in range(b.cols):
             col = c if not self.flip else b.cols - 1 - c
             text(s, chr(97 + col), 18, (self.ox + c * cell + cell - 12, self.oy + b.rows * cell - 16), (60, 50, 40))
@@ -2111,7 +2333,7 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
         return "You play " + ("White" if self.human == 1 else "Black")
 
     def subtitle(self):
-        return "Bot - Elo %d" % self.elo
+        return "Bot - Elo %d%s" % (self.elo, "  -  Coach on" if self.coach else "")
 
     def status_text(self):
         if self.result:
@@ -2132,14 +2354,36 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
         text(s, self.status_text(), 28, (px, 185), ACCENT)
         text(s, self.side_text(), 22, (px, 215), MUTED)
         y = 245
+        if self.coach:
+            y = self.draw_coach_line(s, px, y)
         if self.army:
             y = draw_legend(s, px, y)
         self.draw_log(s, px, y)
         for label, rect in self.buttons():
             button(s, rect, label)
 
+    def draw_coach_line(self, s, px, y):
+        last = self.coach_last()
+        if not last:
+            text(s, "Coach: make a move and I'll rate it", 22, (px, y + 4), MUTED)
+            return y + 40
+        ply, note = last
+        if note is None:
+            text(s, "Coach: thinking about %s..." % self.log[ply], 22, (px, y + 4), MUTED)
+            return y + 40
+        cat, loss, best_txt, best_m = note
+        if not cat:
+            return y
+        col = dict(REVIEW_CATS).get(cat, TEXT)
+        draw_badge(s, cat, (px + 12, y + 16), 12)
+        line = "%s  %s" % (self.log[ply], cat)
+        if cat not in GOOD_CATS and best_txt:
+            line += "  (-%.1f)  best was %s" % (loss / 100.0, best_txt)
+        text(s, line, 24 if len(line) < 34 else 20, (px + 32, y + 4), col)
+        return y + 40
+
     def draw_log(self, s, px, y):
-        self.draw_moves(s, px, y, 640)
+        self.draw_moves(s, px, y, 590 if self.coach else 640)
 
     def draw_moves(self, s, px, y, bottom):
         rows = [self.log[i:i + 2] for i in range(0, len(self.log), 2)]
@@ -2154,10 +2398,12 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
     def buttons(self):
         return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Restart", pygame.Rect(975, 650, 205, 40)),
                 ("Flip board", pygame.Rect(760, 700, 205, 40)), ("Resign", pygame.Rect(975, 700, 205, 40))] + \
-            self.review_buttons()
+            ([("Undo", self.UNDO_BTN)] if self.coach else []) + self.review_buttons()
 
     def press(self, label):
-        if label == "Review":
+        if label == "Undo":
+            self.undo()
+        elif label == "Review":
             self.start_review()
             self.show_review = True
         elif label == "Close review":
@@ -5026,7 +5272,7 @@ class Relay2P:
         if self.bot is None:
             b, elo = self.board.copy(), self.td.elo
             both_bots = self.ends[-turn] is None
-            tl = min(LEVELS[elo][3], 0.4) if both_bots else LEVELS[elo][3]
+            tl = min(level(LEVELS, elo)[3], 0.4) if both_bots else level(LEVELS, elo)[3]
             job = {"done": False, "move": None, "t0": now, "delay": self.BOT_DELAY_ALL_BOTS if both_bots else self.BOT_DELAY}
 
             def work():
@@ -7552,6 +7798,7 @@ class App:
         self.state = "menu"
         self.variant, self.elo, self.side = "normal", 900, "white"
         self.side4 = "red"                 # 4 Player color: "red" or "random"
+        self.coach = bool(load_settings().get("coach", False))      # bot games: rate moves, allow Undo
         self.teams = False
         self.game = None
         self.internet = Internet()         # "Other networks" option (remembered between runs)
@@ -7593,6 +7840,7 @@ class App:
         else:
             side = {"white": 1, "black": -1, "random": random.choice((1, -1))}[self.side]
             self.game = Game2P(self.glyphs, v, self.elo, side)
+            self.game.coach = self.coach
         self.state = "game"
 
     FS_RECT = pygame.Rect(W - 230, 16, 210, 40)
@@ -7738,13 +7986,14 @@ class App:
         n = len(VARIANTS)
         items.append(("teams", True, "Teams 2v2", pygame.Rect(80 + (n % 4) * 210, 112 + (n // 4) * 55, 190, 48)))
         for n, e in enumerate(ELOS):
-            items.append(("elo", e, str(e), pygame.Rect(80 + (n % 4) * 210, 318 + (n // 4) * 56, 190, 46)))
+            items.append(("elo", e, str(e), pygame.Rect(80 + (n % 7) * 120, 318 + (n // 7) * 52, 110, 44)))
         if is4(self.variant):
             for n, (key, label) in enumerate((("red", "Red"), ("random", "Random color"))):
                 items.append(("side4", key, label, pygame.Rect(80 + n * 210, 468, 190, 46)))
         else:
             for n, (key, label) in enumerate((("white", "White"), ("black", "Black"), ("random", "Random"))):
-                items.append(("side", key, label, pygame.Rect(80 + n * 210, 468, 190, 46)))
+                items.append(("side", key, label, pygame.Rect(80 + n * 135, 468, 125, 46)))
+            items.append(("coach", True, "Coach: " + ("on" if self.coach else "off"), pygame.Rect(500, 468, 190, 46)))
         return items
 
     def draw_menu(self):
@@ -7775,7 +8024,7 @@ class App:
         for kind, val, label, rect in self.menu_layout():
             sel = (kind == "variant" and val == self.variant) or (kind == "elo" and val == self.elo) \
                 or (kind == "side" and val == self.side) or (kind == "side4" and val == self.side4) \
-                or (kind == "teams" and self.teams and is4(self.variant))
+                or (kind == "teams" and self.teams and is4(self.variant)) or (kind == "coach" and self.coach)
             off = kind == "teams" and not is4(self.variant)
             button(s, rect, label, sel, enabled=not off)
         y = 534
@@ -7783,7 +8032,7 @@ class App:
         for line in textwrap.wrap(descr, 100)[:4]:
             text(s, line, 23, (W // 2, y), TEXT, center=True)
             y += 25
-        text(s, "Low Elo = random blunders; higher Elo searches deeper (depth 1 -> 5).", 22,
+        text(s, "Low Elo = random blunders; higher Elo searches deeper and thinks longer (up to ~8 s at 2500).", 22,
              (W // 2, 640), MUTED, center=True)
         button(s, pygame.Rect(W // 2 - 110, 665, 220, 60), "START GAME")
         button(s, self.LAN_RECT, "LAN Play")
@@ -7834,6 +8083,9 @@ class App:
                     self.side = val
                 elif kind == "side4":
                     self.side4 = val
+                elif kind == "coach":
+                    self.coach = not self.coach
+                    save_settings(coach=self.coach)
         if pygame.Rect(W // 2 - 110, 665, 220, 60).collidepoint(pos):
             self.start()
 
