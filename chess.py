@@ -1986,8 +1986,8 @@ class Game2P(AnimMixin, ChoiceMixin, PlanMixin):
 
     def piece_img(self, p):
         white = p > 0
-        return self.g.get(abs(p), (246, 246, 240) if white else (28, 28, 30),
-                          (40, 40, 40) if white else (210, 210, 205), self.cell,
+        fill, edge = piece_colors(white)
+        return self.g.get(abs(p), fill, edge, self.cell,
                           ARMY_UNITS[abs(p)][1] if self.army else None)
 
     # notation
@@ -3088,7 +3088,7 @@ class Peer:
     """A connected opponent: newline-delimited JSON, read on a background thread into a queue."""
 
     def __init__(self, sock, addr):
-        self.sock, self.addr = sock, addr[0]
+        self.sock, self.addr = sock, str(addr[0]).lstrip("@")
         self.q = queue.Queue()
         self.alive = True
         self.lock = threading.Lock()
@@ -3595,7 +3595,8 @@ class NetGame2P(SpecHostMixin, ChatMixin, Game2P):
         self.spec_init()
         self.spec_events = []
         self.opp_label = "Opp"
-        self.title += " - rated (LAN)" if self.rated else " (LAN)"
+        where = "online" if isinstance(getattr(peer, "sock", None), RelayChannel) else "LAN"
+        self.title += (" - rated (%s)" if self.rated else " (%s)") % where
         if self.rated:
             rated_started(self)
         self.rematch_me = self.rematch_them = False
@@ -4374,9 +4375,12 @@ class Lobby:
         addrs = {}
         for i in used:
             if is_browser_code(self.slots[i].text):
-                self.say("%s is a browser player's code - the Python version can't reach browsers. Ask them to "
-                         "challenge you at your address instead." % self.slots[i].text.strip(), ERR)
-                return
+                if not (RELAY and RELAY.is_online()):
+                    self.say("%s is a player's code - codes work through the online server. Set one in Settings."
+                             % self.slots[i].text.strip(), ERR)
+                    return
+                addrs[i] = ("@" + self.slots[i].text.strip().lower(), 0)
+                continue
             try:
                 addrs[i] = parse_address(self.slots[i].text)
             except ValueError:
@@ -4399,7 +4403,7 @@ class Lobby:
 
     def _connect(self, i, host, port):
         try:
-            self.connect_q.put((i, True, socket.create_connection((host, port), timeout=8), (host, port)))
+            self.connect_q.put((i, True, open_socket(host, port), (host, port)))
         except OSError as exc:
             self.connect_q.put((i, False, exc, (host, port)))
 
@@ -4428,12 +4432,15 @@ class Lobby:
         if w.state:
             return
         if is_browser_code(w.text):
-            self.say("That's a browser player's code - only the browser version can watch through it.", ERR)
-            return
-        try:
-            host, port = parse_address(w.text)
-        except ValueError:
-            host = ""
+            if not (RELAY and RELAY.is_online()):
+                self.say("That's a player's code - codes work through the online server. Set one in Settings.", ERR)
+                return
+            host, port = "@" + w.text.strip().lower(), 0
+        else:
+            try:
+                host, port = parse_address(w.text)
+            except ValueError:
+                host = ""
         if not host:
             self.say("Type the address of a player in the game you want to watch.", ERR)
             return
@@ -4581,7 +4588,7 @@ class Lobby:
         if self.BACK.collidepoint(pos):
             self.cancel("")
             self.stop_watch()
-            self.app.state = "menu"
+            self.app.state = "online"
             return
         if self.INBOX.collidepoint(pos):
             self.app.state = "challenges"
@@ -4819,6 +4826,17 @@ class Inbox:
                     p.close()
                 else:
                     self.entries.append({"peer": p, "msg": None, "since": time.time()})
+        while RELAY is not None:                             # players who reached us through the server
+            try:
+                chan, addr = RELAY.incoming.get_nowait()
+            except queue.Empty:
+                break
+            p = Peer(chan, addr)
+            if len(self.entries) >= self.MAX + 4:
+                p.send({"type": "decline", "reason": "busy"})
+                p.close()
+            else:
+                self.entries.append({"peer": p, "msg": None, "since": time.time()})
         for e in list(self.entries):
             while e in self.entries:
                 msg = e["peer"].get()
@@ -4903,7 +4921,7 @@ class Inbox:
 
     def click(self, pos):
         if self.BACK.collidepoint(pos):
-            self.app.state = "menu"
+            self.app.state = "online"
             return
         if self.LAN.collidepoint(pos):
             self.app.open_lobby()
@@ -5394,14 +5412,17 @@ class TournamentDirector:
             if not txt:
                 continue
             if is_browser_code(txt):
-                self.say("Slot %d: '%s' is a browser code - browser players join with Join a tournament "
-                         "(leave their box empty)" % (i + 1, txt), ERR)
-                return
-            try:
-                host, port = parse_address(txt)
-            except ValueError:
-                self.say("Slot %d: bad address '%s'" % (i + 1, txt), ERR)
-                return
+                if not (RELAY and RELAY.is_online()):
+                    self.say("Slot %d: '%s' is a player's code - codes work through the online server (Settings)"
+                             % (i + 1, txt), ERR)
+                    return
+                host, port = "@" + txt.lower(), 0
+            else:
+                try:
+                    host, port = parse_address(txt)
+                except ValueError:
+                    self.say("Slot %d: bad address '%s'" % (i + 1, txt), ERR)
+                    return
             self.invites[i] = {"state": "connecting", "peer": None, "name": "", "note": "Connecting..."}
             threading.Thread(target=self._connect, args=(i, host, port), daemon=True).start()
         self.phase = "inviting"
@@ -5409,7 +5430,7 @@ class TournamentDirector:
 
     def _connect(self, i, host, port):
         try:
-            self.connect_q.put((i, True, socket.create_connection((host, port), timeout=8)))
+            self.connect_q.put((i, True, open_socket(host, port)))
         except OSError as exc:
             self.connect_q.put((i, False, exc))
 
@@ -5782,7 +5803,7 @@ class TournamentDirector:
     def click(self, pos):
         app = self.app
         if self.BACK.collidepoint(pos):
-            app.state = "menu"
+            app.state = "online"
             return
         if self.phase == "inviting":
             if self.CANCEL.collidepoint(pos):
@@ -5915,7 +5936,7 @@ class TournamentClient:
             g.dead = True
             g.close()
         self.app.tclient = None
-        self.app.state = "menu"
+        self.app.state = "online"
 
     def pump(self):
         while True:
@@ -6104,7 +6125,7 @@ class TournamentView:
             return
         st, me, _, director = self.source()
         if self.BACK.collidepoint(pos):
-            a.state = "menu"
+            a.state = "online"
             return
         if self.RETURN.collidepoint(pos) and a.parked:
             a.return_to_match()
@@ -6116,7 +6137,7 @@ class TournamentView:
                 a.td = None
             elif a.tclient:
                 a.tclient.leave()
-            a.state = "menu"
+            a.state = "online"
             return
         if not st:
             return
@@ -6554,13 +6575,13 @@ class ReplayView(Game2P):
 class AnalysisView(Game2P):
     """Analysis board: set up any position (or start from a replay), play moves for both sides, and see the
     engine's evaluation, best moves and a best-move arrow update live."""
-    back_to = "menu"
+    back_to = "home"
     ARROW_COL = (80, 140, 230, 175)
     MAX_DEPTH, TIME_LIMIT = 4, 6.0         # the evaluation keeps searching deeper for up to TIME_LIMIT seconds
     PALETTE = [KING, QUEEN, ROOK, BISHOP, KNIGHT, PAWN]
     CELL = 58
 
-    def __init__(self, glyphs, variant="normal", board=None, back_to="menu", return_game=None):
+    def __init__(self, glyphs, variant="normal", board=None, back_to="home", return_game=None):
         if variant not in LAN_VARIANTS:
             variant = "normal"
         super().__init__(glyphs, variant, ELOS[0], 1)
@@ -7066,7 +7087,8 @@ def note_finished(g):
     the history once, and updates the rating after a rated game."""
     if g is None or not getattr(g, "result", None) or getattr(g, "hist_done", False) or getattr(g, "dead", False):
         return
-    if getattr(g, "is_replay", False) or isinstance(g, (AnalysisView, SpecGame2P, SpecGame4P)):
+    if getattr(g, "is_replay", False) or getattr(g, "no_history", False) or \
+            isinstance(g, (AnalysisView, SpecGame2P, SpecGame4P)):
         return
     g.hist_done = True
     try:
@@ -7288,7 +7310,7 @@ class SavedGamesScreen:
 
     def click(self, pos):
         if self.BACK.collidepoint(pos):
-            self.app.state = "menu"
+            self.app.state = "home"
             return
         for v, _, r in self.tabs():
             if r.collidepoint(pos):
@@ -7432,7 +7454,7 @@ class HistoryScreen:
 
     def click(self, pos):
         if self.BACK.collidepoint(pos):
-            self.app.state = "menu"
+            self.app.state = "home"
             return
         if self.CLEAR.collidepoint(pos) and self.items:
             if self.confirm_clear:
@@ -7719,7 +7741,7 @@ class RandomMatch:
     def click(self, pos):
         if self.BACK.collidepoint(pos):
             self.stop()
-            self.app.state = "lan"
+            self.app.state = "online"
         elif self.RATED_BTN.collidepoint(pos) and self.mode is None:
             save_settings(rated=not rated_wanted())
         elif self.LAN_BTN.collidepoint(pos):
@@ -7764,6 +7786,928 @@ class RandomMatch:
 # ----------------------------------------------------------------------------
 # Display names.  The internal keys stay as they were (they are part of the LAN protocol):
 #   "military" = the 9x10 / 17x17 layout, shown as "Army";  "army" = the modern units, shown as "Military".
+# ----------------------------------------------------------------------------
+# Central server (server/chess_server.py): codes, matchmaking, players online, the daily puzzle.
+# Everyone connects OUT to it, so no firewall or router changes are needed.
+# ----------------------------------------------------------------------------
+DEFAULT_SERVER = ""          # e.g. "203.0.113.5" - the Lightsail server; players can change it in Settings
+SERVER_PORT = 80
+SERVER_PING = 20             # seconds between keep-alive messages
+
+
+def server_address():
+    s = load_settings().get("server")
+    return (s if isinstance(s, str) else DEFAULT_SERVER).strip()
+
+
+def split_server(addr):
+    """'host', 'host:port' or 'http://host:port/' -> (host, port)."""
+    a = addr.strip()
+    for pre in ("ws://", "http://", "wss://", "https://"):
+        if a.lower().startswith(pre):
+            a = a[len(pre):]
+    a = a.split("/")[0]
+    if a.startswith("["):                          # [IPv6]:port
+        host, _, rest = a[1:].partition("]")
+        return host, int(rest[1:]) if rest.startswith(":") and rest[1:].isdigit() else SERVER_PORT
+    host, _, port = a.rpartition(":") if a.count(":") == 1 else (a, "", "")
+    if not host:
+        host, port = a, ""
+    return host, int(port) if port.isdigit() else SERVER_PORT
+
+
+def client_id():
+    """A random id that lets the server give you the same code every time."""
+    s = load_settings()
+    cid = s.get("client_id")
+    if not (isinstance(cid, str) and len(cid) >= 16):
+        cid = "py-" + "".join(random.choice("abcdefghijklmnopqrstuvwxyz0123456789") for _ in range(24))
+        save_settings(client_id=cid)
+    return cid
+
+
+class WSClient:
+    """A minimal WebSocket client (frames we send are masked, as the protocol requires)."""
+
+    def __init__(self, host, port, timeout=8):
+        self.sock = socket.create_connection((host, port), timeout=timeout)
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        hosthdr = host if port == 80 else "%s:%d" % (host, port)
+        self.sock.sendall(("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                           "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (hosthdr, key)).encode())
+        self.buf = b""
+        while b"\r\n\r\n" not in self.buf:
+            chunk = self.sock.recv(4096)
+            if not chunk or len(self.buf) > 16384:
+                raise OSError("the server didn't answer")
+            self.buf += chunk
+        head, self.buf = self.buf.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n")[0]:
+            raise OSError("that address isn't a Pygame Chess server")
+        self.sock.settimeout(None)
+        self.lock = threading.Lock()
+
+    def _recv(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise OSError("closed")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def recv(self):
+        parts = []
+        while True:
+            b1, b2 = self._recv(2)
+            op, n = b1 & 0x0F, b2 & 0x7F
+            if n == 126:
+                n = struct.unpack("!H", self._recv(2))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._recv(8))[0]
+            data = self._recv(n)
+            if op == 0x8:
+                raise OSError("closed by the server")
+            if op == 0x9:
+                self._send(0xA, data)
+                continue
+            if op in (0x0, 0x1):
+                parts.append(data)
+                if b1 & 0x80:
+                    return b"".join(parts).decode("utf-8", "replace")
+
+    def _send(self, op, payload):
+        n = len(payload)
+        if n < 126:
+            head = struct.pack("!BB", 0x80 | op, 0x80 | n)
+        elif n < 65536:
+            head = struct.pack("!BBH", 0x80 | op, 0x80 | 126, n)
+        else:
+            head = struct.pack("!BBQ", 0x80 | op, 0x80 | 127, n)
+        mask = os.urandom(4)
+        body = bytes(c ^ mask[i % 4] for i, c in enumerate(payload))
+        with self.lock:
+            self.sock.sendall(head + mask + body)
+
+    def send(self, msg):
+        self._send(0x1, json.dumps(msg, separators=(",", ":")).encode("utf-8"))
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class RelayChannel:
+    """A connection to another player through the server.  Looks like a socket to Peer: one JSON message per line."""
+
+    def __init__(self, relay, ch, code):
+        self.relay, self.ch, self.code = relay, ch, code
+        self.q = queue.Queue()
+        self.closed = False
+
+    def setsockopt(self, *args):
+        pass
+
+    def settimeout(self, t):
+        pass
+
+    def getpeername(self):
+        return (self.code, 0)
+
+    def sendall(self, data):
+        if self.closed:
+            raise OSError("closed")
+        for line in data.decode("utf-8").splitlines():
+            if line.strip():
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if not self.relay.send({"op": "data", "ch": self.ch, "msg": msg}):
+                    raise OSError("lost the server")
+
+    def makefile(self, *args, **kwargs):
+        return self._lines()
+
+    def _lines(self):
+        while True:
+            m = self.q.get()
+            if m is None:
+                return
+            yield json.dumps(m) + "\n"
+
+    def remote_closed(self):
+        self.closed = True
+        self.q.put(None)
+
+    def shutdown(self, how):
+        self.close()
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            self.relay.send({"op": "close", "ch": self.ch})
+            self.relay.channels.pop(self.ch, None)
+            self.q.put(None)
+
+
+class RelayClient:
+    """Stays connected to the server (reconnecting when it drops) and carries every online connection."""
+
+    def __init__(self):
+        self.addr = ""
+        self.ws = None
+        self.state, self.error = "off", ""            # off / connecting / online / error
+        self.code, self.online = None, 0
+        self.channels = {}                            # channel id -> RelayChannel
+        self.next_ch = 1
+        self.pending = {}                             # channel id -> [Event, result]
+        self.incoming = queue.Queue()                 # (RelayChannel, address) from players connecting to us
+        self.events = queue.Queue()                   # ("matched", RelayChannel, message)
+        self.players, self.players_at = [], 0
+        self.searching = None                         # matchmaking request while we wait
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.gen = 0
+        threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._keepalive, daemon=True).start()
+
+    def configure(self, addr):
+        addr = (addr or "").strip()
+        if addr != self.addr:
+            self.addr = addr
+            self.gen += 1
+            self._drop("")
+            self.state = "connecting" if addr else "off"
+            self.wake.set()
+
+    def is_online(self):
+        return self.state == "online"
+
+    def status_text(self):
+        if self.state == "off":
+            return "No server set - add one in Settings to play online"
+        if self.state == "connecting":
+            return "Connecting to the server..."
+        if self.state == "error":
+            return "Can't reach the server (%s) - retrying" % self.error
+        return "Online as %s  -  your code: %s  -  %d online" % (my_name(), self.code, self.online)
+
+    def send(self, msg):
+        ws = self.ws
+        if ws is None:
+            return False
+        try:
+            ws.send(msg)
+            return True
+        except OSError:
+            return False
+
+    def _drop(self, why):
+        ws, self.ws = self.ws, None
+        if ws:
+            ws.close()
+        for chan in list(self.channels.values()):
+            chan.remote_closed()
+        self.channels.clear()
+        for ch, p in list(self.pending.items()):
+            p[1] = OSError(why or "lost the server")
+            p[0].set()
+        self.pending.clear()
+        self.code = None
+
+    def _run(self):
+        backoff = 1
+        while True:
+            gen, addr = self.gen, self.addr
+            if not addr:
+                self.wake.wait(5)
+                self.wake.clear()
+                continue
+            try:
+                host, port = split_server(addr)
+                self.state = "connecting"
+                ws = WSClient(host, port)
+                ws.send({"op": "hello", "id": client_id(), "name": my_name(), "client": "py", "proto": NET_PROTO})
+                self.ws = ws
+                while gen == self.gen:
+                    m = json.loads(ws.recv())
+                    if isinstance(m, dict):
+                        self._handle(m)
+                    backoff = 1
+            except (OSError, ValueError) as exc:
+                if gen == self.gen:
+                    self.state, self.error = "error", (str(exc) or exc.__class__.__name__)[:60]
+                    if isinstance(exc, socket.gaierror):
+                        self.error = "unknown address"
+                    elif isinstance(exc, ConnectionRefusedError):
+                        self.error = "nothing is running there"
+                    elif isinstance(exc, socket.timeout):
+                        self.error = "no answer"
+            if gen == self.gen:
+                self._drop("lost the server")
+                self.wake.wait(backoff)
+                self.wake.clear()
+                backoff = min(30, backoff * 2)
+
+    def _keepalive(self):
+        while True:
+            time.sleep(SERVER_PING)
+            if self.ws is not None:
+                self.send({"op": "ping"})
+
+    def _handle(self, m):
+        op = m.get("op")
+        if op == "welcome":
+            self.code, self.online, self.state = m.get("code"), int(m.get("online", 1) or 1), "online"
+            if self.searching:                        # back after a drop: search again
+                self.send(dict(self.searching, op="queue"))
+        elif op == "data":
+            chan = self.channels.get(m.get("ch"))
+            if chan and isinstance(m.get("msg"), dict):
+                chan.q.put(m["msg"])
+        elif op == "incoming":
+            chan = RelayChannel(self, m["ch"], str(m.get("from", "?")))
+            self.channels[chan.ch] = chan
+            self.incoming.put((chan, ("@" + chan.code, 0)))
+        elif op in ("opened", "fail"):
+            p = self.pending.pop(m.get("ch"), None)
+            if p:
+                p[1] = m
+                p[0].set()
+        elif op == "close":
+            chan = self.channels.pop(m.get("ch"), None)
+            if chan:
+                chan.remote_closed()
+        elif op == "players":
+            self.players, self.players_at = [p for p in m.get("list", []) if isinstance(p, dict)], time.time()
+            self.online = int(m.get("online", self.online) or self.online)
+        elif op == "matched":
+            self.searching = None
+            chan = RelayChannel(self, m["ch"], str(m.get("opp_code", "?")))
+            self.channels[chan.ch] = chan
+            self.events.put(("matched", chan, m))
+        elif op == "error":
+            self.error = str(m.get("why", ""))[:80]
+
+    def open(self, code, timeout=10):
+        """Connect to the player with that code (blocking; call from a worker thread)."""
+        if not self.is_online():
+            raise OSError("not connected to the server - check Settings")
+        with self.lock:
+            ch = self.next_ch
+            self.next_ch += 1
+        ev = threading.Event()
+        p = [ev, None]
+        self.pending[ch] = p
+        chan = RelayChannel(self, ch, code)
+        self.channels[ch] = chan
+        if not self.send({"op": "open", "ch": ch, "to": code}):
+            self.channels.pop(ch, None)
+            raise OSError("lost the server")
+        if not ev.wait(timeout):
+            self.pending.pop(ch, None)
+            self.channels.pop(ch, None)
+            raise OSError("the server didn't answer")
+        res = p[1]
+        if isinstance(res, Exception) or not isinstance(res, dict) or res.get("op") != "opened":
+            self.channels.pop(ch, None)
+            raise res if isinstance(res, Exception) else OSError(str((res or {}).get("why") or "couldn't connect"))
+        return chan
+
+    def who(self):
+        self.send({"op": "who"})
+
+    def find_match(self, variant, rated):
+        self.searching = {"variant": variant, "rated": bool(rated), "rating": rating_of(variant)}
+        self.send(dict(self.searching, op="queue"))
+
+    def cancel_match(self):
+        if self.searching:
+            self.searching = None
+            self.send({"op": "unqueue"})
+
+    def set_status(self, status):
+        self.send({"op": "status", "status": status})
+
+    def set_name(self, name):
+        self.send({"op": "name", "name": name})
+
+
+RELAY = None                 # the RelayClient (made by App)
+
+
+def open_socket(host, port, timeout=8):
+    """A connection for Peer: '@code' goes through the server, anything else is a direct TCP connection."""
+    if host.startswith("@"):
+        if RELAY is None:
+            raise OSError("not connected to the server")
+        return RELAY.open(host[1:].strip().lower())
+    return socket.create_connection((host, port), timeout=timeout)
+
+
+# ----------------------------------------------------------------------------
+# Themes (Settings)
+# ----------------------------------------------------------------------------
+BOARD_THEMES = [("wood", "Wood", (238, 216, 180), (172, 128, 92)), ("green", "Green", (235, 236, 208), (119, 149, 86)),
+                ("blue", "Blue", (222, 230, 236), (120, 150, 178)), ("gray", "Slate", (214, 214, 210), (128, 130, 134)),
+                ("purple", "Purple", (232, 222, 242), (146, 116, 178)), ("coral", "Coral", (246, 226, 214),
+                                                                         (206, 118, 98))]
+# (white fill, white outline, black fill, black outline)
+PIECE_THEMES = [("classic", "Classic", ((246, 246, 240), (40, 40, 40), (28, 28, 30), (210, 210, 205))),
+                ("ivory", "Ivory & Ebony", ((255, 240, 208), (96, 66, 34), (70, 44, 26), (236, 210, 168))),
+                ("ocean", "Ocean", ((228, 244, 255), (24, 66, 118), (26, 64, 126), (196, 224, 255))),
+                ("royal", "Gold & Purple", ((246, 206, 84), (92, 62, 6), (88, 44, 132), (238, 210, 120))),
+                ("neon", "Neon", ((120, 255, 226), (0, 70, 64), (255, 92, 200), (80, 0, 56))),
+                ("mono", "Outline", ((255, 255, 255), (0, 0, 0), (110, 110, 110), (255, 255, 255)))]
+PIECE_COLORS = PIECE_THEMES[0][2]
+
+
+def apply_theme():
+    """Use the board and piece colors chosen in Settings (LIGHT / DARK / PIECE_COLORS are read when drawing)."""
+    global LIGHT, DARK, PIECE_COLORS
+    s = load_settings()
+    b = {k: (l, d) for k, _, l, d in BOARD_THEMES}.get(s.get("board_theme"), BOARD_THEMES[0][2:])
+    LIGHT, DARK = b
+    PIECE_COLORS = {k: c for k, _, c in PIECE_THEMES}.get(s.get("piece_theme"), PIECE_THEMES[0][2])
+
+
+def piece_colors(white):
+    wf, wo, bf, bo = PIECE_COLORS
+    return (wf, wo) if white else (bf, bo)
+
+
+class TextField:
+    """A one-line text box (Settings)."""
+
+    def __init__(self, rect, value="", limit=40, hint=""):
+        self.rect, self.value, self.limit, self.hint = rect, value, limit, hint
+        self.focus = False
+
+    def key(self, e):
+        if e.key == pygame.K_BACKSPACE:
+            self.value = self.value[:-1]
+        elif e.unicode and e.unicode.isprintable() and len(self.value) < self.limit:
+            self.value += e.unicode
+
+    def draw(self, s):
+        r = self.rect
+        pygame.draw.rect(s, (24, 22, 20), r, border_radius=8)
+        pygame.draw.rect(s, ACCENT if self.focus else (88, 84, 80), r, 2, border_radius=8)
+        caret = "|" if self.focus and int(time.time() * 2) % 2 else ""
+        if self.value or self.focus:
+            text(s, self.value + caret, 26, (r.x + 10, r.y + (r.h - 18) // 2))
+        else:
+            text(s, self.hint, 24, (r.x + 10, r.y + (r.h - 16) // 2), MUTED)
+
+
+class SettingsScreen:
+    BACK = pygame.Rect(80, 680, 200, 50)
+    NAME = pygame.Rect(80, 120, 360, 46)
+    SERVER = pygame.Rect(80, 560, 420, 46)
+    SERVER_SAVE = pygame.Rect(512, 560, 150, 46)
+
+    def __init__(self, app):
+        self.app = app
+        self.name = TextField(self.NAME, "", NAME_MAX, "Your name")
+        self.server = TextField(self.SERVER, "", 80, "e.g. 203.0.113.5  (empty = no server)")
+        self.note = ""
+
+    def open(self):
+        my_name()
+        self.name.value = _player_name or ""
+        self.server.value = server_address()
+        self.name.focus = self.server.focus = False
+        self.note = ""
+        self.app.state = "settings"
+
+    def board_rects(self):
+        return [(k, label, pygame.Rect(80 + n * 140, 236, 130, 46)) for n, (k, label, _, _) in enumerate(BOARD_THEMES)]
+
+    def piece_rects(self):
+        return [(k, label, pygame.Rect(80 + (n % 3) * 280, 350 + (n // 3) * 56, 270, 48))
+                for n, (k, label, _) in enumerate(PIECE_THEMES)]
+
+    def save_fields(self):
+        if self.name.value.strip() != (_player_name or ""):
+            set_player_name(self.name.value)
+            if RELAY:
+                RELAY.set_name(my_name())
+        self.name.focus = False
+
+    def save_server(self):
+        addr = self.server.value.strip()
+        save_settings(server=addr)
+        RELAY.configure(addr)
+        self.server.focus = False
+        self.note = "Saved - connecting..." if addr else "Server removed"
+
+    def leave(self):
+        self.save_fields()
+        if self.server.value.strip() != server_address():
+            self.save_server()
+        self.app.state = "home"
+
+    def click(self, pos):
+        if self.BACK.collidepoint(pos):
+            self.leave()
+            return
+        for f in (self.name, self.server):
+            was = f.focus
+            f.focus = f.rect.collidepoint(pos)
+            if was and not f.focus and f is self.name:
+                self.save_fields()
+        if self.SERVER_SAVE.collidepoint(pos):
+            self.save_server()
+            return
+        for k, _, r in self.board_rects():
+            if r.collidepoint(pos):
+                save_settings(board_theme=k)
+                apply_theme()
+        for k, _, r in self.piece_rects():
+            if r.collidepoint(pos):
+                save_settings(piece_theme=k)
+                apply_theme()
+
+    def key(self, e):
+        f = self.name if self.name.focus else self.server if self.server.focus else None
+        if e.key == pygame.K_ESCAPE:
+            self.leave()
+        elif f is None:
+            return
+        elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_TAB):
+            if f is self.name:
+                self.save_fields()
+            else:
+                self.save_server()
+        else:
+            f.key(e)
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "SETTINGS", 64, (W // 2, 50), TEXT, center=True)
+        text(s, "Your name (other players see it)", 24, (80, 96), MUTED)
+        self.name.draw(s)
+        text(s, "Enter or click elsewhere to save", 18, (452, 134), MUTED)
+        st = load_settings()
+        text(s, "Board", 28, (80, 204), MUTED)
+        for k, label, r in self.board_rects():
+            sel = st.get("board_theme", "wood") == k
+            button(s, r, "", sel)
+            light, dark = {t[0]: t[2:] for t in BOARD_THEMES}[k]
+            for i in range(4):
+                pygame.draw.rect(s, light if i % 2 == 0 else dark, (r.x + 8 + i * 13, r.y + 10, 13, 26))
+            text(s, label, 22, (r.x + 66, r.y + 14), TEXT)
+        text(s, "Pieces", 28, (80, 318), MUTED)
+        g = self.app.glyphs
+        for k, label, r in self.piece_rects():
+            sel = st.get("piece_theme", "classic") == k
+            button(s, r, "", sel)
+            wf, wo, bf, bo = {t[0]: t[2] for t in PIECE_THEMES}[k]
+            for n, (fill, edge) in enumerate(((wf, wo), (bf, bo))):
+                img = g.get(KNIGHT if n == 0 else QUEEN, fill, edge, 36)
+                s.blit(img, img.get_rect(center=(r.x + 26 + n * 34, r.centery)))
+            text(s, label, 24, (r.x + 98, r.y + 14), TEXT)
+        # a small preview board in the current theme
+        px, py, c = 820, 96, 40
+        for rr in range(4):
+            for cc in range(4):
+                pygame.draw.rect(s, LIGHT if (rr + cc) % 2 == 0 else DARK, (px + cc * c, py + rr * c, c, c))
+        for (cc, rr, p) in ((0, 0, -ROOK), (1, 0, -KING), (2, 1, -PAWN), (1, 2, KNIGHT), (3, 3, KING), (0, 3, QUEEN)):
+            fill, edge = piece_colors(p > 0)
+            img = g.get(abs(p), fill, edge, c)
+            s.blit(img, img.get_rect(center=(px + cc * c + c // 2, py + rr * c + c // 2)))
+        text(s, "Online server", 28, (80, 492), MUTED)
+        text(s, "The address of the Pygame Chess server you play through (host or host:port).", 20, (80, 526), MUTED)
+        self.server.draw(s)
+        button(s, self.SERVER_SAVE, "Save")
+        text(s, self.note if self.note and RELAY.state == "off" else RELAY.status_text(), 22, (80, 620),
+             ACCENT if RELAY.is_online() else MUTED)
+        button(s, self.BACK, "Back")
+
+
+# ----------------------------------------------------------------------------
+# Daily puzzle
+# ----------------------------------------------------------------------------
+def puzzles_solved():
+    p = load_settings().get("puzzles_solved")
+    return p if isinstance(p, dict) else {}
+
+
+class PuzzleGame(Game2P):
+    """The daily puzzle: find the solver's moves; the opponent's replies are played for you."""
+    back_to = "home"
+    no_history = True
+    REPLY_DELAY = 0.7
+
+    def __init__(self, glyphs, puzzle):
+        super().__init__(glyphs, "normal", ELOS[0], puzzle["turn"])
+        self.puzzle = puzzle
+        self.solution = [tuple(m) for m in puzzle["solution"]]
+        self.title = "Daily puzzle"
+        self.reset()
+
+    def reset(self):
+        p = self.puzzle
+        b = Board("normal")
+        b.sq = list(p["sq"])
+        b.turn = p["turn"]
+        b.castle = frozenset(ch for ch in p.get("castle", "") if ch in "KQkq")
+        b.ep = p.get("ep", -1) if isinstance(p.get("ep"), int) else -1
+        b.halfmove = 0
+        b.kings = {1: b.sq.index(KING), -1: b.sq.index(-KING)}
+        b.history = [b.key()]
+        self.board, self.legal, self.moves, self.log = b, b.legal(), [], []
+        self.step, self.mistakes, self.hints, self.result = 0, 0, 0, None
+        self.reply_at, self.note, self.note_col, self.marks = None, "", MUTED, set()
+        self.last, self.anim = None, None
+        self.cancel()
+
+    def expected_ok(self, m):
+        exp = self.solution[self.step]
+        if tuple(m) == exp or (m[:2] == exp[:2] and exp[2] == 4 and m[2] == 4):
+            return True
+        if self.step == len(self.solution) - 1:              # the final move: any checkmate counts
+            b = self.board.copy()
+            b.make(m)
+            return not b.legal() and b.in_check()
+        return False
+
+    def play(self, m):
+        if self.board.turn == self.human and not self.result:
+            if not self.expected_ok(m):
+                self.mistakes += 1
+                self.note, self.note_col = "Not the move - try again", (220, 120, 90)
+                self.cancel()
+                return
+            self.note, self.note_col = "Correct!" if self.step < len(self.solution) - 1 else "", ACCENT
+        self.marks = set()
+        super().play(m)
+        self.step += 1
+        if self.step >= len(self.solution):
+            self.result = "Solved!" if not self.mistakes and not self.hints else "Solved"
+            solved = puzzles_solved()
+            date = self.puzzle.get("date", "")
+            if date not in solved:
+                solved[date] = {"mistakes": self.mistakes, "hints": self.hints}
+                save_settings(puzzles_solved=dict(list(solved.items())[-400:]))
+        elif self.board.turn != self.human:
+            self.reply_at = time.time() + self.REPLY_DELAY
+
+    def update(self):
+        if self.reply_at and time.time() >= self.reply_at and not self.animating():
+            self.reply_at = None
+            exp = self.solution[self.step]
+            mv = next((x for x in self.legal if tuple(x) == exp), None)
+            if mv is None and exp[2] in (6, 7, 8):
+                mv = exp
+            if mv is None:
+                self.result, self.note = "This puzzle's solution doesn't fit the position", ""
+                return
+            super().play(mv)
+            self.step += 1
+
+    def check_end(self):
+        pass                                                 # the puzzle decides when it's over
+
+    def review_buttons(self):
+        return []
+
+    def buttons(self):
+        return [("Menu", pygame.Rect(760, 650, 205, 40)), ("Retry", pygame.Rect(975, 650, 205, 40)),
+                ("Hint", pygame.Rect(760, 700, 205, 40)), ("Flip board", pygame.Rect(975, 700, 205, 40))]
+
+    def press(self, label):
+        if label == "Retry":
+            self.reset()
+        elif label == "Hint" and not self.result and self.board.turn == self.human:
+            self.hints += 1
+            self.marks = {self.solution[self.step][0]}
+            self.note, self.note_col = "Hint: move the highlighted piece", (200, 190, 120)
+        elif label == "Flip board":
+            self.flip = not self.flip
+        return label
+
+    def subtitle(self):
+        p = self.puzzle
+        return "%s  -  rating %d" % (p.get("date", ""), p.get("rating", 1200))
+
+    def side_text(self):
+        t = self.puzzle.get("title") or ("%s to move" % ("White" if self.human == 1 else "Black"))
+        return t[:40]
+
+    def status_text(self):
+        if self.result:
+            return self.result
+        if self.board.turn != self.human:
+            return "..."
+        return "Your move (%s)" % ("White" if self.human == 1 else "Black")
+
+    def draw_log(self, s, px, y):
+        if self.note:
+            text(s, self.note, 26, (px, y), self.note_col)
+        y += 40
+        if self.result:
+            extra = [] if self.result == "Solved!" else \
+                ["%d wrong move%s" % (self.mistakes, "" if self.mistakes == 1 else "s")] * bool(self.mistakes) + \
+                ["%d hint%s" % (self.hints, "" if self.hints == 1 else "s")] * bool(self.hints)
+            text(s, "Well done!" + ("  (" + ", ".join(extra) + ")" if extra else ""), 24, (px, y), ACCENT)
+            y += 36
+        self.draw_moves(s, px, y, 640)
+
+    def draw(self, s):
+        super().draw(s)
+        if self.result and not self.anim:
+            overlay(s, self.result, "Retry to solve it again, or go back to the menu")
+
+
+def fetch_puzzle(date):
+    """The day's puzzle from the server (blocking)."""
+    addr = server_address()
+    if not addr:
+        raise OSError("No server set - add one in Settings")
+    host, port = split_server(addr)
+    url = "http://%s/api/puzzle?date=%s" % (host if port == 80 else "%s:%d" % (host, port), date)
+    with _NO_PROXY.open(url, timeout=8) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    p = data.get("puzzle")
+    if not p:
+        raise OSError("There's no puzzle yet - check back later")
+    if not (isinstance(p.get("sq"), list) and len(p["sq"]) == 64 and p.get("turn") in (1, -1) and p.get("solution")):
+        raise OSError("The server sent a puzzle this version can't read")
+    return p
+
+
+# ----------------------------------------------------------------------------
+# Home screen and the Play online screen
+# ----------------------------------------------------------------------------
+class HomeScreen:
+    BIG = [("bots", "Play bots"), ("online", "Play online"), ("puzzle", "Daily puzzle"), ("settings", "Settings")]
+    SMALL = [("saved", "Saved games"), ("history", "History"), ("analysis", "Analysis board"),
+             ("fullscreen", "Fullscreen (F11)")]
+
+    def __init__(self, app):
+        self.app = app
+        self.note, self.loading = "", False
+        self.results = queue.Queue()
+
+    def rects(self):
+        out = [(k, l, pygame.Rect(W // 2 - 200, 190 + n * 84, 400, 68)) for n, (k, l) in enumerate(self.BIG)]
+        out += [(k, l, pygame.Rect(80 + n * 215, 560, 200, 48)) for n, (k, l) in enumerate(self.SMALL)]
+        return out
+
+    def open_puzzle(self):
+        if self.loading:
+            return
+        self.loading, self.note = True, "Loading today's puzzle..."
+        date = time.strftime("%Y-%m-%d")
+
+        def work():
+            try:
+                self.results.put(("ok", fetch_puzzle(date)))
+            except (OSError, ValueError) as exc:
+                self.results.put(("err", str(getattr(exc, "reason", "") or exc)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def pump(self):
+        try:
+            kind, val = self.results.get_nowait()
+        except queue.Empty:
+            return
+        self.loading = False
+        if kind == "ok":
+            self.note = ""
+            if self.app.state == "home":
+                self.app.begin_net_game(PuzzleGame(self.app.glyphs, val))
+        else:
+            self.note = "Couldn't load the puzzle: " + val
+
+    def click(self, pos):
+        a = self.app
+        for k, _, r in self.rects():
+            if not r.collidepoint(pos):
+                continue
+            if k == "bots":
+                a.state = "menu"
+            elif k == "online":
+                a.online_screen.open()
+            elif k == "puzzle":
+                self.open_puzzle()
+            elif k == "settings":
+                a.settings_screen.open()
+            elif k == "saved":
+                a.saved_screen.open()
+            elif k == "history":
+                a.history_screen.open()
+            elif k == "analysis":
+                a.begin_net_game(AnalysisView(a.glyphs, a.variant if not is4(a.variant) else "normal"))
+            elif k == "fullscreen":
+                a.toggle_fullscreen()
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "PYGAME CHESS", 80, (W // 2, 80), TEXT, center=True)
+        text(s, "Playing as %s" % my_name(), 24, (W // 2, 140), MUTED, center=True)
+        solved = time.strftime("%Y-%m-%d") in puzzles_solved()
+        for k, label, r in self.rects():
+            big = r.h > 60
+            button(s, r, "" if big else label, False)
+            if big:
+                text(s, label, 36, r.center, TEXT, center=True)
+            note = ""
+            if k == "online":
+                n = len(self.app.inbox.ready())
+                note = ("%d challenge%s" % (n, "" if n == 1 else "s")) if n else \
+                    ("%d online" % RELAY.online if RELAY.is_online() else "")
+            elif k == "puzzle":
+                note = "solved today" if solved else ""
+            if note:
+                text(s, note, 20, (r.right - 14, r.y + 8), ACCENT, right=True)
+        if self.note:
+            text(s, self.note, 22, (W // 2, 640), (220, 120, 90) if "Couldn't" in self.note else MUTED, center=True)
+        text(s, RELAY.status_text(), 20, (W // 2, 700), ACCENT if RELAY.is_online() else MUTED, center=True)
+
+
+class OnlineScreen:
+    """Play online: through the server (match, players, codes) or on the local network."""
+    BACK = pygame.Rect(80, 680, 200, 50)
+    FIND = pygame.Rect(80, 300, 250, 50)
+    RATED = pygame.Rect(342, 300, 178, 50)
+    LOCAL = [("lan", "LAN / IP play"), ("random", "Random match (LAN)"), ("challenges", "Challenges"),
+             ("tournament", "Tournament")]
+    MODES = [("normal", "Normal"), ("blitz", "Blitz"), ("military", "Army"), ("army", "Military"),
+             ("fullarmy", "Full Mil.")]
+    ROW_Y, ROW_H = 410, 40
+
+    def __init__(self, app):
+        self.app = app
+        self.search_since = None
+        self.scroll = 0
+
+    def open(self):
+        self.app.state = "online"
+        RELAY.who()
+
+    def mode_rects(self):
+        return [(k, l, pygame.Rect(80 + n * 90, 226, 84, 40)) for n, (k, l) in enumerate(self.MODES)]
+
+    def local_rects(self):
+        return [(k, l, pygame.Rect(620, 200 + n * 62, 300, 50)) for n, (k, l) in enumerate(self.LOCAL)]
+
+    def player_rows(self):
+        out = []
+        for n, p in enumerate(RELAY.players[self.scroll:self.scroll + 6]):
+            y = self.ROW_Y + n * self.ROW_H
+            out.append((p, pygame.Rect(80, y, 440, self.ROW_H - 4), pygame.Rect(420, y + 2, 98, self.ROW_H - 8)))
+        return out
+
+    def variant(self):
+        return self.app.variant if self.app.variant in LAN_VARIANTS else "normal"
+
+    def pump(self):
+        if self.app.state == "online" and RELAY.is_online() and time.time() - RELAY.players_at > 5:
+            RELAY.players_at = time.time()
+            RELAY.who()
+
+    def click(self, pos):
+        a = self.app
+        if self.BACK.collidepoint(pos):
+            self.cancel()
+            a.state = "home"
+            return
+        for k, _, r in self.mode_rects():
+            if r.collidepoint(pos) and not RELAY.searching:
+                a.variant = k
+        if self.RATED.collidepoint(pos):
+            save_settings(rated=not rated_wanted())
+        if self.FIND.collidepoint(pos) and RELAY.is_online():
+            if RELAY.searching:
+                self.cancel()
+            else:
+                RELAY.find_match(self.variant(), rated_wanted())
+                self.search_since = time.time()
+        for p, row, btn in self.player_rows():
+            if btn.collidepoint(pos) and p.get("code") and p.get("status") != "playing":
+                a.lobby.slots[0].text = p["code"]
+                if is4(a.variant):
+                    a.variant = "normal"
+                a.open_lobby()
+                a.lobby.challenge()
+                return
+        for k, _, r in self.local_rects():
+            if r.collidepoint(pos):
+                self.cancel()
+                if k == "lan":
+                    a.open_lobby()
+                elif k == "random":
+                    a.state = "random"
+                elif k == "challenges":
+                    a.state = "challenges"
+                elif k == "tournament":
+                    a.open_tournament()
+
+    def wheel(self, dy):
+        self.scroll = max(0, min(max(0, len(RELAY.players) - 6), self.scroll - dy))
+
+    def cancel(self):
+        RELAY.cancel_match()
+        self.search_since = None
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "PLAY ONLINE", 64, (W // 2, 50), TEXT, center=True)
+        a = self.app
+        text(s, "Through the server", 30, (80, 100), TEXT)
+        text(s, RELAY.status_text(), 20, (80, 136), ACCENT if RELAY.is_online() else MUTED)
+        online = RELAY.is_online()
+        text(s, "Anyone can challenge you with your code. Nothing to set up on your computer or router.", 18,
+             (80, 162), MUTED)
+        text(s, "Find a match", 24, (80, 198), MUTED)
+        for k, label, r in self.mode_rects():
+            button(s, r, label, k == self.variant(), enabled=not RELAY.searching)
+        if RELAY.searching:
+            t = int(time.time() - (self.search_since or time.time()))
+            button(s, self.FIND, "Cancel search", True)
+            text(s, "Searching for a %s %s match...  %d:%02d" % (
+                "rated" if RELAY.searching["rated"] else "unrated", dict(VARIANTS)[RELAY.searching["variant"]],
+                t // 60, t % 60), 20, (80, 358), ACCENT)
+        else:
+            button(s, self.FIND, "Find a match", enabled=online)
+            text(s, "Your rating: %d" % rating_of(self.variant()), 20, (80, 358), MUTED)
+        button(s, self.RATED, "Rated" if rated_wanted() else "Unrated", rated_wanted())
+        text(s, "Players online", 24, (80, 384), MUTED)
+        rows = self.player_rows()
+        if online and not RELAY.players:
+            text(s, "Nobody else is online right now.", 20, (80, self.ROW_Y + 6), MUTED)
+        for p, row, btn in rows:
+            pygame.draw.rect(s, (28, 26, 24), row, border_radius=6)
+            text(s, str(p.get("name", "?"))[:16], 22, (row.x + 10, row.y + 8))
+            text(s, "%s  %s%s" % (p.get("code", ""), "browser" if p.get("client") == "web" else "Python",
+                                  "" if p.get("status") == "idle" else "  - " + str(p.get("status"))), 18,
+                 (row.x + 170, row.y + 11), MUTED)
+            button(s, btn, "Challenge", enabled=p.get("status") != "playing")
+        if len(RELAY.players) > 6:
+            text(s, "scroll for more (%d)" % len(RELAY.players), 18, (80, self.ROW_Y + 6 * self.ROW_H), MUTED)
+        text(s, "Local network / IP address", 30, (620, 100), TEXT)
+        text(s, "Direct connections (may need a firewall rule).", 18, (620, 136), MUTED)
+        for k, label, r in self.local_rects():
+            if k == "challenges":
+                a.inbox.draw_button(s, r)
+            elif k == "tournament":
+                live = a.tclient or (a.td and a.td.phase != "setup")
+                button(s, r, "Tournament (live)" if live else "Tournament", bool(live))
+            else:
+                button(s, r, label)
+        text(s, "LAN Play and Tournament accept codes too.", 18, (620, 456), MUTED)
+        button(s, self.BACK, "Back")
+
+
 VARIANTS = [("normal", "Normal"), ("blitz", "Blitz"), ("military", "Army"), ("army", "Military"),
             ("fullarmy", "Full Military"), ("4p", "4 Player"), ("4pmil", "4P Army"), ("4parmy", "4P Military"),
             ("4pfull", "4P Full Military")]
@@ -7795,7 +8739,15 @@ class App:
         self.view = self.screen.subsurface((VIEW_DX, 0, W, H))   # where the menu screens are drawn
         self.clock = pygame.time.Clock()
         self.glyphs = Glyphs()
-        self.state = "menu"
+        apply_theme()
+        global RELAY
+        RELAY = RelayClient()
+        RELAY.configure(server_address())
+        self.state = "home"
+        self.home = HomeScreen(self)
+        self.settings_screen = SettingsScreen(self)
+        self.online_screen = OnlineScreen(self)
+        self.net_status = None
         self.variant, self.elo, self.side = "normal", 900, "white"
         self.side4 = "red"                 # 4 Player color: "red" or "random"
         self.coach = bool(load_settings().get("coach", False))      # bot games: rate moves, allow Undo
@@ -7996,23 +8948,14 @@ class App:
             items.append(("coach", True, "Coach: " + ("on" if self.coach else "off"), pygame.Rect(500, 468, 190, 46)))
         return items
 
+    MENU_BACK = pygame.Rect(20, 16, 160, 40)
+
     def draw_menu(self):
         s = self.view
         s.fill(BG)
-        text(s, "PYGAME CHESS", 72, (W // 2, 60), TEXT, center=True)
+        text(s, "PLAY BOTS", 64, (W // 2, 50), TEXT, center=True)
+        button(s, self.MENU_BACK, "Back")
         button(s, self.FS_RECT, "Fullscreen (F11)", self.is_fullscreen())
-        button(s, self.SAVED_RECT, "Saved games")
-        button(s, self.HISTORY_RECT, "History")
-        button(s, self.ANALYSIS_RECT, "Analysis board")
-        if self.name_edit is None:
-            button(s, self.NAME_RECT, "Name: " + my_name())
-        else:                              # typing a new name
-            r = self.NAME_RECT
-            pygame.draw.rect(s, (24, 22, 20), r, border_radius=8)
-            pygame.draw.rect(s, ACCENT, r, 2, border_radius=8)
-            caret = "|" if int(time.time() * 2) % 2 else ""
-            text(s, self.name_edit + caret, 26, (r.x + 10, r.y + 10))
-            text(s, "Enter = save, Esc = cancel", 16, (r.x, r.bottom + 4), MUTED)
         text(s, "Variant", 28, (80, 84), MUTED)
         text(s, "Bot strength (Elo, approximate)", 28, (80, 288), MUTED)
         if is4(self.variant):
@@ -8035,40 +8978,18 @@ class App:
         text(s, "Low Elo = random blunders; higher Elo searches deeper and thinks longer (up to ~8 s at 2500).", 22,
              (W // 2, 640), MUTED, center=True)
         button(s, pygame.Rect(W // 2 - 110, 665, 220, 60), "START GAME")
-        button(s, self.LAN_RECT, "LAN Play")
-        live = self.tclient or (self.td and self.td.phase != "setup")
-        button(s, self.TOURN_RECT, "Tournament (live)" if live else "Tournament", bool(live))
-        self.inbox.draw_button(s, self.INBOX_RECT)
+        button(s, self.ANALYSIS_RECT, "Analysis board")
 
     def menu_click(self, pos):
-        if self.NAME_RECT.collidepoint(pos):
-            if self.name_edit is None:
-                my_name()
-                self.name_edit = _player_name or ""
-            return
-        if self.name_edit is not None:     # clicking elsewhere saves the name
-            set_player_name(self.name_edit)
-            self.name_edit = None
-        if self.SAVED_RECT.collidepoint(pos):
-            self.saved_screen.open()
-            return
-        if self.HISTORY_RECT.collidepoint(pos):
-            self.history_screen.open()
+        if self.MENU_BACK.collidepoint(pos):
+            self.state = "home"
             return
         if self.ANALYSIS_RECT.collidepoint(pos):
-            self.begin_net_game(AnalysisView(self.glyphs, self.variant))
+            self.begin_net_game(AnalysisView(self.glyphs, self.variant if not is4(self.variant) else "normal",
+                                             back_to="menu"))
             return
         if self.FS_RECT.collidepoint(pos):
             self.toggle_fullscreen()
-            return
-        if self.LAN_RECT.collidepoint(pos):
-            self.open_lobby()
-            return
-        if self.INBOX_RECT.collidepoint(pos):
-            self.state = "challenges"
-            return
-        if self.TOURN_RECT.collidepoint(pos):
-            self.open_tournament()
             return
         for kind, val, label, rect in self.menu_layout():
             if rect.collidepoint(pos):
@@ -8134,14 +9055,16 @@ class App:
                     if self.prompt and self.prompt.done:
                         self.prompt = None
                     continue
-                if e.type == pygame.KEYDOWN and self.state == "menu" and self.name_edit is not None:
-                    self.name_key(e)
+                if e.type == pygame.KEYDOWN and self.state == "settings" and e.key != pygame.K_F11:
+                    self.settings_screen.key(e)
                     continue
                 if e.type == pygame.KEYDOWN and self.state == "game" and hasattr(self.game, "replay_key") \
                         and self.game.replay_key(e):
                     continue
                 if e.type == pygame.MOUSEWHEEL and self.state == "game" and hasattr(self.game, "wheel"):
                     self.game.wheel(e.y)
+                if e.type == pygame.MOUSEWHEEL and self.state == "online":
+                    self.online_screen.wheel(e.y)
                 if e.type == pygame.KEYDOWN and self.state == "tournament" and self.tview.chat() \
                         and self.tview.chat().chat_key(e):
                     continue
@@ -8159,12 +9082,17 @@ class App:
                         elif self.state == "lan":
                             self.lobby.cancel("")
                             self.lobby.stop_watch()
-                            self.state = "menu"
-                        elif self.state in ("challenges", "tournament", "tsetup", "saved", "history"):
-                            self.state = "menu"
+                            self.state = "online"
+                        elif self.state in ("challenges", "tournament", "tsetup"):
+                            self.state = "online"
+                        elif self.state in ("menu", "saved", "history"):
+                            self.state = "home"
+                        elif self.state == "online":
+                            self.online_screen.cancel()
+                            self.state = "home"
                         elif self.state == "random":
                             self.random.stop()
-                            self.state = "lan"
+                            self.state = "online"
                     elif self.state == "lan":
                         self.lobby.key(e)
                     elif self.state == "tsetup":
@@ -8177,6 +9105,8 @@ class App:
                             self.game.plan_clear()          # a left click wipes the planning arrows / marks
                         pos = e.pos if self.state == "game" else (e.pos[0] - VIEW_DX, e.pos[1])   # menu screens
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
+                         "home": self.home.click, "settings": self.settings_screen.click,
+                         "online": self.online_screen.click,
                          "saved": self.saved_screen.click, "random": self.random.click,
                          "history": self.history_screen.click,
                          "game": self.game_click, "tournament": self.tview.click,
@@ -8193,6 +9123,9 @@ class App:
             if self.tclient:
                 self.tclient.pump()
             self.random.pump()
+            self.home.pump()
+            self.online_screen.pump()
+            self.pump_server()
             if self.parked:                         # a set-aside tournament match keeps running
                 note_finished(self.parked)
                 self.parked.update()
@@ -8205,7 +9138,13 @@ class App:
                 self.screen, self.view = surf, surf.subsurface((VIEW_DX, 0, W, H))
             if self.state != "game":
                 self.screen.fill(BG)               # menu screens: centered in the wider window
-            if self.state == "menu":
+            if self.state == "home":
+                self.home.draw(self.view)
+            elif self.state == "settings":
+                self.settings_screen.draw(self.view)
+            elif self.state == "online":
+                self.online_screen.draw(self.view)
+            elif self.state == "menu":
                 self.draw_menu()
             elif self.state == "lan":
                 self.lobby.draw(self.view)
@@ -8235,6 +9174,32 @@ class App:
             self.draw_overlays()
             pygame.display.flip()
             self.clock.tick(60)
+
+    def pump_server(self):
+        """Matches made by the server start here; the server also hears whether we're busy."""
+        while True:
+            try:
+                kind, chan, m = RELAY.events.get_nowait()
+            except queue.Empty:
+                break
+            busy = self.inbox.busy() or self.state == "game" and getattr(self.game, "result", 1) is None
+            v = m.get("variant")
+            if busy or v not in LAN_VARIANTS or m.get("side") not in (1, -1):
+                chan.close()
+                continue
+            peer = Peer(chan, ("@" + chan.code, 0))
+            rating = m.get("opp_rating") if m.get("rated") else None
+            game = NetGame2P(self.glyphs, v, m["side"], peer, clean_name(str(m.get("opp") or "?")) or "?",
+                             back_to="online", opp_rating=rating)
+            self.online_screen.search_since = None
+            self.inbox.decline_all()
+            self.begin_net_game(game)
+        status = "playing" if self.inbox.busy() else "searching" if RELAY.searching else "idle"
+        if status != self.net_status and RELAY.is_online():
+            self.net_status = status
+            RELAY.set_status(status)
+        elif not RELAY.is_online():
+            self.net_status = None
 
     def draw_overlays(self):
         """Notices drawn on top of every screen: challenge pop-ups, the next-round countdown, tournament chat."""
