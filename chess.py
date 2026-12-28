@@ -7791,7 +7791,7 @@ class RandomMatch:
 # Everyone connects OUT to it, so no firewall or router changes are needed.
 # ----------------------------------------------------------------------------
 DEFAULT_SERVER = ""          # e.g. "203.0.113.5" - the Lightsail server; players can change it in Settings
-SERVER_PORT = 80
+SERVER_PORT = 8764         # used when the address has no :port
 SERVER_PING = 20             # seconds between keep-alive messages
 
 
@@ -7832,7 +7832,7 @@ class WSClient:
     def __init__(self, host, port, timeout=8):
         self.sock = socket.create_connection((host, port), timeout=timeout)
         key = base64.b64encode(os.urandom(16)).decode("ascii")
-        hosthdr = host if port == 80 else "%s:%d" % (host, port)
+        hosthdr = "%s:%d" % ("[%s]" % host if ":" in host else host, port)
         self.sock.sendall(("GET /ws HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                            "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (hosthdr, key)).encode())
         self.buf = b""
@@ -8473,7 +8473,7 @@ def fetch_puzzle(date):
     if not addr:
         raise OSError("No server set - add one in Settings")
     host, port = split_server(addr)
-    url = "http://%s/api/puzzle?date=%s" % (host if port == 80 else "%s:%d" % (host, port), date)
+    url = "http://%s:%d/api/puzzle?date=%s" % ("[%s]" % host if ":" in host else host, port, date)
     with _NO_PROXY.open(url, timeout=8) as r:
         data = json.loads(r.read().decode("utf-8"))
     p = data.get("puzzle")
