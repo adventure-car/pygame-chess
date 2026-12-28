@@ -8467,15 +8467,20 @@ class PuzzleGame(Game2P):
             overlay(s, self.result, "Retry to solve it again, or go back to the menu")
 
 
-def fetch_puzzle(date):
-    """The day's puzzle from the server (blocking)."""
+def server_get(path):
+    """GET a JSON document from the server (blocking)."""
     addr = server_address()
     if not addr:
         raise OSError("No server set - add one in Settings")
     host, port = split_server(addr)
-    url = "http://%s:%d/api/puzzle?date=%s" % ("[%s]" % host if ":" in host else host, port, date)
+    url = "http://%s:%d%s" % ("[%s]" % host if ":" in host else host, port, path)
     with _NO_PROXY.open(url, timeout=8) as r:
-        data = json.loads(r.read().decode("utf-8"))
+        return json.loads(r.read().decode("utf-8"))
+
+
+def fetch_puzzle(date):
+    """That day's puzzle from the server (blocking)."""
+    data = server_get("/api/puzzle?date=" + date)
     p = data.get("puzzle")
     if not p:
         raise OSError("There's no puzzle yet - check back later")
@@ -8487,6 +8492,125 @@ def fetch_puzzle(date):
 # ----------------------------------------------------------------------------
 # Home screen and the Play online screen
 # ----------------------------------------------------------------------------
+class PuzzleListScreen:
+    """Daily puzzle: today's puzzle and every earlier one."""
+    BACK = pygame.Rect(80, 680, 200, 50)
+    TODAY = pygame.Rect(80, 120, 840, 90)
+    PREV = pygame.Rect(600, 680, 150, 50)
+    NEXT = pygame.Rect(770, 680, 150, 50)
+    ROW_Y, ROW_H, PER_PAGE = 268, 50, 8
+
+    def __init__(self, app):
+        self.app = app
+        self.items, self.page, self.note, self.loading, self.today = [], 0, "", False, ""
+        self.results = queue.Queue()
+
+    def open(self):
+        self.app.state = "puzzles"
+        self.note, self.loading = "Loading puzzles...", True
+        self.page = 0
+        threading.Thread(target=self._work, args=("list", None), daemon=True).start()
+
+    def _work(self, kind, date):
+        try:
+            if kind == "list":
+                data = server_get("/api/puzzles")
+                items = [x for x in data.get("puzzles", []) if isinstance(x, dict) and isinstance(x.get("date"), str)]
+                self.today = str(data.get("today", ""))
+                self.results.put(("list", items))
+            else:
+                self.results.put(("puzzle", fetch_puzzle(date)))
+        except (OSError, ValueError) as exc:
+            self.results.put(("err", (kind, str(getattr(exc, "reason", "") or exc))))
+
+    def play(self, date):
+        if not self.loading:
+            self.loading, self.note = True, "Loading the puzzle..."
+            threading.Thread(target=self._work, args=("puzzle", date), daemon=True).start()
+
+    def pump(self):
+        try:
+            kind, val = self.results.get_nowait()
+        except queue.Empty:
+            return
+        self.loading = False
+        if kind == "list":
+            self.items, self.note = val, "" if val else "There are no puzzles yet - check back later."
+        elif kind == "puzzle":
+            self.note = ""
+            if self.app.state == "puzzles":
+                g = PuzzleGame(self.app.glyphs, val)
+                g.back_to = "puzzles"
+                self.app.begin_net_game(g)
+        else:
+            what, why = val
+            if what == "list" and "404" in why:           # an older server: only today's puzzle
+                self.items, self.note = [], "This server only has today's puzzle."
+            else:
+                self.note = ("Couldn't load the puzzles: " if what == "list" else "Couldn't load the puzzle: ") + why
+
+    def rows(self):
+        rest = self.items[1:]
+        start = self.page * self.PER_PAGE
+        return [(x, pygame.Rect(80, self.ROW_Y + n * self.ROW_H, 840, self.ROW_H - 6))
+                for n, x in enumerate(rest[start:start + self.PER_PAGE])]
+
+    def pages(self):
+        return max(1, (len(self.items) - 2) // self.PER_PAGE + 1)
+
+    def click(self, pos):
+        if self.BACK.collidepoint(pos):
+            self.app.state = "home"
+        elif self.TODAY.collidepoint(pos):
+            self.play(self.items[0]["date"] if self.items else time.strftime("%Y-%m-%d"))
+        elif self.PREV.collidepoint(pos) and self.page > 0:
+            self.page -= 1
+        elif self.NEXT.collidepoint(pos) and self.page < self.pages() - 1:
+            self.page += 1
+        else:
+            for x, r in self.rows():
+                if r.collidepoint(pos):
+                    self.play(x["date"])
+
+    def wheel(self, dy):
+        self.page = max(0, min(self.pages() - 1, self.page - dy))
+
+    def describe(self, x):
+        n = x.get("moves", 1)
+        return "%s to move  -  %d move%s  -  rating %s" % ("White" if x.get("turn") == 1 else "Black", n,
+                                                          "" if n == 1 else "s", x.get("rating", 1200))
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "DAILY PUZZLE", 64, (W // 2, 50), TEXT, center=True)
+        solved = puzzles_solved()
+        top = self.items[0] if self.items else None
+        button(s, self.TODAY, "")
+        text(s, "Today's puzzle" if not top or top["date"] == self.today else "Latest puzzle", 34,
+             (self.TODAY.x + 20, self.TODAY.y + 14))
+        if top:
+            text(s, "%s  -  %s" % (top["date"], str(top.get("title") or "")[:50]), 24, (self.TODAY.x + 20, self.TODAY.y + 56),
+                 MUTED)
+            if top["date"] in solved:
+                text(s, "solved", 26, (self.TODAY.right - 20, self.TODAY.y + 16), ACCENT, right=True)
+        if len(self.items) > 1:
+            text(s, "Earlier puzzles", 26, (80, 232), MUTED)
+        for x, r in self.rows():
+            button(s, r, "")
+            text(s, x["date"], 24, (r.x + 14, r.y + 12))
+            text(s, str(x.get("title") or "")[:34], 24, (r.x + 150, r.y + 12))
+            text(s, self.describe(x), 18, (r.x + 520, r.y + 15), MUTED)
+            if x["date"] in solved:
+                text(s, "solved", 20, (r.right - 14, r.y + 14), ACCENT, right=True)
+        if self.note:
+            text(s, self.note, 22, (W // 2, 650), (220, 120, 90) if self.note.startswith("Couldn't") else MUTED, center=True)
+        button(s, self.BACK, "Back")
+        if self.pages() > 1:
+            button(s, self.PREV, "Newer", enabled=self.page > 0)
+            button(s, self.NEXT, "Older", enabled=self.page < self.pages() - 1)
+            text(s, "page %d of %d" % (self.page + 1, self.pages()), 20, (510, 696), MUTED, right=True)
+
+
 class HomeScreen:
     BIG = [("bots", "Play bots"), ("online", "Play online"), ("puzzle", "Daily puzzle"), ("settings", "Settings")]
     SMALL = [("saved", "Saved games"), ("history", "History"), ("analysis", "Analysis board"),
@@ -8502,31 +8626,8 @@ class HomeScreen:
         out += [(k, l, pygame.Rect(80 + n * 215, 560, 200, 48)) for n, (k, l) in enumerate(self.SMALL)]
         return out
 
-    def open_puzzle(self):
-        if self.loading:
-            return
-        self.loading, self.note = True, "Loading today's puzzle..."
-        date = time.strftime("%Y-%m-%d")
-
-        def work():
-            try:
-                self.results.put(("ok", fetch_puzzle(date)))
-            except (OSError, ValueError) as exc:
-                self.results.put(("err", str(getattr(exc, "reason", "") or exc)))
-        threading.Thread(target=work, daemon=True).start()
-
     def pump(self):
-        try:
-            kind, val = self.results.get_nowait()
-        except queue.Empty:
-            return
-        self.loading = False
-        if kind == "ok":
-            self.note = ""
-            if self.app.state == "home":
-                self.app.begin_net_game(PuzzleGame(self.app.glyphs, val))
-        else:
-            self.note = "Couldn't load the puzzle: " + val
+        pass
 
     def click(self, pos):
         a = self.app
@@ -8538,7 +8639,7 @@ class HomeScreen:
             elif k == "online":
                 a.online_screen.open()
             elif k == "puzzle":
-                self.open_puzzle()
+                a.puzzle_list.open()
             elif k == "settings":
                 a.settings_screen.open()
             elif k == "saved":
@@ -8554,7 +8655,8 @@ class HomeScreen:
         s.fill(BG)
         text(s, "PYGAME CHESS", 80, (W // 2, 80), TEXT, center=True)
         text(s, "Playing as %s" % my_name(), 24, (W // 2, 140), MUTED, center=True)
-        solved = time.strftime("%Y-%m-%d") in puzzles_solved()
+        items = self.app.puzzle_list.items
+        solved = bool(items) and items[0]["date"] in puzzles_solved()
         for k, label, r in self.rects():
             big = r.h > 60
             button(s, r, "" if big else label, False)
@@ -8747,6 +8849,7 @@ class App:
         self.home = HomeScreen(self)
         self.settings_screen = SettingsScreen(self)
         self.online_screen = OnlineScreen(self)
+        self.puzzle_list = PuzzleListScreen(self)
         self.net_status = None
         self.variant, self.elo, self.side = "normal", 900, "white"
         self.side4 = "red"                 # 4 Player color: "red" or "random"
@@ -9065,6 +9168,8 @@ class App:
                     self.game.wheel(e.y)
                 if e.type == pygame.MOUSEWHEEL and self.state == "online":
                     self.online_screen.wheel(e.y)
+                if e.type == pygame.MOUSEWHEEL and self.state == "puzzles":
+                    self.puzzle_list.wheel(e.y)
                 if e.type == pygame.KEYDOWN and self.state == "tournament" and self.tview.chat() \
                         and self.tview.chat().chat_key(e):
                     continue
@@ -9085,7 +9190,7 @@ class App:
                             self.state = "online"
                         elif self.state in ("challenges", "tournament", "tsetup"):
                             self.state = "online"
-                        elif self.state in ("menu", "saved", "history"):
+                        elif self.state in ("menu", "saved", "history", "puzzles"):
                             self.state = "home"
                         elif self.state == "online":
                             self.online_screen.cancel()
@@ -9106,7 +9211,7 @@ class App:
                         pos = e.pos if self.state == "game" else (e.pos[0] - VIEW_DX, e.pos[1])   # menu screens
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
                          "home": self.home.click, "settings": self.settings_screen.click,
-                         "online": self.online_screen.click,
+                         "online": self.online_screen.click, "puzzles": self.puzzle_list.click,
                          "saved": self.saved_screen.click, "random": self.random.click,
                          "history": self.history_screen.click,
                          "game": self.game_click, "tournament": self.tview.click,
@@ -9124,6 +9229,7 @@ class App:
                 self.tclient.pump()
             self.random.pump()
             self.home.pump()
+            self.puzzle_list.pump()
             self.online_screen.pump()
             self.pump_server()
             if self.parked:                         # a set-aside tournament match keeps running
@@ -9144,6 +9250,8 @@ class App:
                 self.settings_screen.draw(self.view)
             elif self.state == "online":
                 self.online_screen.draw(self.view)
+            elif self.state == "puzzles":
+                self.puzzle_list.draw(self.view)
             elif self.state == "menu":
                 self.draw_menu()
             elif self.state == "lan":
