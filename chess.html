@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 10;
+var PGC_VERSION = 11;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -4515,7 +4515,7 @@ class Home {
     for (const [k, , r] of this.rects()) if (inR(r, p)) {
       if (k === "bots") setScreen(new Menu());
       else if (k === "online") setScreen(app.lobby);
-      else if (k === "puzzle") this.openPuzzle();
+      else if (k === "puzzle") app.puzzles.open();
       else if (k === "settings") setScreen(new SettingsScreen());
       else if (k === "saved") setScreen(new SavedList());
       else if (k === "history") setScreen(new HistoryList());
@@ -4523,23 +4523,10 @@ class Home {
       else if (k === "fullscreen") toggleFullscreen();
     }
   }
-  async openPuzzle() {
-    if (this.loading) return;
-    if (!useServer()) { this.note = "Couldn't load the puzzle: no server set - add one in Settings"; return; }
-    this.loading = true; this.note = "Loading today's puzzle...";
-    try {
-      const r = await fetch(serverBase("http") + "/api/puzzle?date=" + today(), {cache: "no-store"});
-      const d = await r.json(), p = d && d.puzzle;
-      if (!p) throw new Error("there's no puzzle yet - check back later");
-      if (!(Array.isArray(p.sq) && p.sq.length === 64 && (p.turn === 1 || p.turn === -1) && Array.isArray(p.solution) && p.solution.length)) throw new Error("the server sent a puzzle this version can't read");
-      this.note = ""; if (screen === this) setScreen(new Puzzle(p));
-    } catch (e) { this.note = "Couldn't load the puzzle: " + (e && e.message && !/fetch|NetworkError|Load failed/i.test(e.message) ? e.message : "can't reach the server"); }
-    this.loading = false;
-  }
   draw() {
     text("PYGAME CHESS", 80, W / 2, 80, TEXT, {center: true});
     text("Playing as " + myName(), 24, W / 2, 140, MUTED, {center: true});
-    const solved = !!(settings.puzzles_solved || {})[today()], n = app.inbox.ready().length;
+    const top = app.puzzles.items[0], solved = !!(top && (settings.puzzles_solved || {})[top.date]), n = app.inbox.ready().length;
     for (const [k, l, r] of this.rects()) {
       const big = r.h > 60;
       button(r, big ? "" : l, k === "fullscreen" && !!document.fullscreenElement);
@@ -4604,6 +4591,73 @@ class SettingsScreen {
 }
 
 // ---- the daily puzzle -------------------------------------------------------------------------------------------
+const PUZ_ROW_Y = 268, PUZ_ROW_H = 50, PUZ_PER_PAGE = 8;
+async function serverJson(path) {
+  if (!useServer()) throw new Error("no server set - add one in Settings");
+  let r;
+  try { r = await fetch(serverBase("http") + path, {cache: "no-store"}); } catch (e) { throw new Error("can't reach the server"); }
+  if (r.status === 404) { const e = new Error("not found"); e.notFound = true; throw e; }
+  if (!r.ok) throw new Error("the server answered " + r.status);
+  return r.json();
+}
+async function fetchPuzzle(date) {
+  const d = await serverJson("/api/puzzle?date=" + date), p = d && d.puzzle;
+  if (!p) throw new Error("there's no puzzle yet - check back later");
+  if (!(Array.isArray(p.sq) && p.sq.length === 64 && (p.turn === 1 || p.turn === -1) && Array.isArray(p.solution) && p.solution.length)) throw new Error("the server sent a puzzle this version can't read");
+  return p;
+}
+class PuzzleList {                                    // Daily puzzle: today's puzzle and every earlier one
+  constructor() { this.menuLike = true; this.isGame = false; this.items = []; this.page = 0; this.note = ""; this.loading = false; this.today = ""; }
+  async open() {
+    setScreen(this); this.page = 0; this.note = "Loading puzzles..."; this.loading = true;
+    try {
+      const d = await serverJson("/api/puzzles");
+      this.items = (d.puzzles || []).filter(x => x && typeof x.date === "string"); this.today = String(d.today || "");
+      this.note = this.items.length ? "" : "There are no puzzles yet - check back later.";
+    } catch (e) { this.note = e.notFound ? "This server only has today's puzzle." : "Couldn't load the puzzles: " + e.message; }
+    this.loading = false;
+  }
+  async play(date) {
+    if (this.loading) return;
+    this.loading = true; this.note = "Loading the puzzle...";
+    try { const p = await fetchPuzzle(date); this.note = ""; if (screen === this) setScreen(new Puzzle(p)); }
+    catch (e) { this.note = "Couldn't load the puzzle: " + e.message; }
+    this.loading = false;
+  }
+  pages() { return Math.max(1, Math.floor((this.items.length - 2) / PUZ_PER_PAGE) + 1); }
+  rows() { const start = this.page * PUZ_PER_PAGE; return this.items.slice(1).slice(start, start + PUZ_PER_PAGE).map((x, n) => [x, R(80, PUZ_ROW_Y + n * PUZ_ROW_H, 840, PUZ_ROW_H - 6)]); }
+  back() { setScreen(new Home()); }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    if (inR(R(80, 120, 840, 90), p)) return this.play(this.items.length ? this.items[0].date : today());
+    if (inR(R(600, 680, 150, 50), p)) { if (this.page > 0) this.page--; return; }
+    if (inR(R(770, 680, 150, 50), p)) { if (this.page < this.pages() - 1) this.page++; return; }
+    for (const [x, r] of this.rows()) if (inR(r, p)) return this.play(x.date);
+  }
+  wheel(dy) { this.page = Math.max(0, Math.min(this.pages() - 1, this.page - dy)); }
+  key(e) { if (e.key === "Escape") { this.back(); return true; } return false; }
+  describe(x) { const n = x.moves || 1; return (x.turn === 1 ? "White" : "Black") + " to move  -  " + n + " move" + (n === 1 ? "" : "s") + "  -  rating " + (x.rating || 1200); }
+  draw() {
+    text("DAILY PUZZLE", 64, W / 2, 50, TEXT, {center: true});
+    const solved = settings.puzzles_solved || {}, top = this.items[0], T = R(80, 120, 840, 90);
+    button(T, "");
+    text(!top || top.date === this.today ? "Today's puzzle" : "Latest puzzle", 34, T.x + 20, T.y + 14);
+    if (top) { text(top.date + "  -  " + String(top.title || "").slice(0, 50), 24, T.x + 20, T.y + 56, MUTED); if (solved[top.date]) text("solved", 26, T.x + T.w - 20, T.y + 16, ACCENT, {right: true}); }
+    if (this.items.length > 1) text("Earlier puzzles", 26, 80, 232, MUTED);
+    for (const [x, r] of this.rows()) {
+      button(r, "");
+      text(x.date, 24, r.x + 14, r.y + 12); text(String(x.title || "").slice(0, 34), 24, r.x + 150, r.y + 12);
+      text(this.describe(x), 18, r.x + 520, r.y + 15, MUTED);
+      if (solved[x.date]) text("solved", 20, r.x + r.w - 14, r.y + 14, ACCENT, {right: true});
+    }
+    if (this.note) text(this.note, 22, W / 2, 650, this.note.startsWith("Couldn't") ? ERR : MUTED, {center: true});
+    button(R(80, 680, 200, 50), "Back");
+    if (this.pages() > 1) {
+      button(R(600, 680, 150, 50), "Newer", false, this.page > 0); button(R(770, 680, 150, 50), "Older", false, this.page < this.pages() - 1);
+      text("page " + (this.page + 1) + " of " + this.pages(), 20, 580, 696, MUTED, {right: true});
+    }
+  }
+}
 class Puzzle extends Game2 {
   constructor(p) {
     super("normal", E.ELOS[0], p.turn);
@@ -4647,7 +4701,7 @@ class Puzzle extends Game2 {
   myTurn() { return !this.replyAt && this.board.turn === this.human; }
   reviewButtons() { return []; }
   buttons() { return [["Menu", R(760, 650, 205, 40)], ["Retry", R(975, 650, 205, 40)], ["Hint", R(760, 700, 205, 40)], ["Flip board", R(975, 700, 205, 40)]]; }
-  back() { setScreen(new Home()); }
+  back() { setScreen(app.puzzles); }
   press(label) {
     if (label === "Menu") this.back();
     else if (label === "Retry") this.reset();
@@ -4673,7 +4727,7 @@ class Puzzle extends Game2 {
   draw() { super.draw(); if (this.result && !this.anim) overlay(this.result, "Retry to solve it again, or go back to the menu"); }
 }
 
-app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder();
+app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder(); app.puzzles = new PuzzleList();
 applyTheme();
 function netTick() {
   if (useServer() && Online.state === "on") Srv.status(app.inbox.busy() ? "playing" : app.finder.state === "searching" ? "searching" : "idle");
@@ -4733,7 +4787,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__pgc = {E, Home, SettingsScreen, Puzzle, Srv, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+window.__pgc = {E, Home, PuzzleList, SettingsScreen, Puzzle, Srv, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
 if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
 })();
 
