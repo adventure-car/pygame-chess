@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 8;
+var PGC_VERSION = 9;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -1157,7 +1157,8 @@ const {PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, MATE, CLAMP} = E;
 // Canvas, scaling, input
 // ---------------------------------------------------------------------------------------------------------------
 const WIN_W = 1200, W = 1000, H = 760, VIEW_DX = 100, BOARD_PX = 720;
-const LIGHT = "rgb(238,216,180)", DARK = "rgb(172,128,92)", BG = "rgb(36,34,32)", PANEL = "rgb(50,47,44)";
+let LIGHT = "rgb(238,216,180)", DARK = "rgb(172,128,92)";
+const BG = "rgb(36,34,32)", PANEL = "rgb(50,47,44)";
 const TEXT = "rgb(235,232,226)", MUTED = "rgb(160,155,148)", ACCENT = "rgb(110,170,90)", ERR = "rgb(220,120,90)";
 const PLAYER_COLORS = [[214, 60, 60], [62, 108, 226], [232, 196, 36], [56, 168, 78]], DEAD = [128, 128, 128];
 const rgb = c => "rgb(" + c.join(",") + ")";
@@ -1566,7 +1567,8 @@ class Game2 extends BoardScreen {
   kname(k) { return this.army ? E.ARMY_UNITS[k][0] : E.PIECE_NAME ? E.PIECE_NAME[k] : ["", "Pawn", "Knight", "Bishop", "Rook", "Queen", "King"][k]; }
   img(p) {
     const white = p > 0;
-    return pieceImg(Math.abs(p), white ? [246, 246, 240] : [28, 28, 30], white ? [40, 40, 40] : [210, 210, 205], this.cell, this.army ? E.ARMY_UNITS[Math.abs(p)][1] : "");
+    const [wf, wo, bf, bo] = PIECE_COLORS;
+    return pieceImg(Math.abs(p), white ? wf : bf, white ? wo : bo, this.cell, this.army ? E.ARMY_UNITS[Math.abs(p)][1] : "");
   }
   buildOptions(cands) {
     let moves = [];
@@ -2164,7 +2166,7 @@ class Analysis extends Game2 {
     this.afterChange();
   }
   leave() { this.anEngine.cancel(); }
-  back() { setScreen(this.returnTo ? this.returnTo() : new Menu()); }
+  back() { setScreen(this.returnTo ? this.returnTo() : new Home()); }
   afterChange() {
     const b = this.board; this.legal = b.legal(); this.cancel(); this.anim = null; this.result = null;
     this.over = this.legal.length ? null : (b.in_check() ? "Checkmate - " + (b.turn === 1 ? "Black" : "White") + " wins" : "Stalemate");
@@ -2329,7 +2331,7 @@ function outcome4(g) {
 }
 // called every frame for the games on screen: notes each finished game in the history once
 function noteFinished(g) {
-  if (!g || !g.result || g.histDone || !g.record || g.isReplay || g.spectator || g.dead) return;
+  if (!g || !g.result || g.histDone || !g.record || g.isReplay || g.noHistory || g.spectator || g.dead) return;
   g.histDone = true;
   const four = g instanceof Game4, rec = g.record();
   const nMoves = four ? (rec.events || []).filter(e => e[0] === "m").length : (rec.moves || []).length;
@@ -2358,7 +2360,7 @@ function noteFinished(g) {
 const OUT_COL = {win: "rgb(130,200,110)", loss: "rgb(220,120,90)", draw: "rgb(200,190,120)"};
 class HistoryList {
   constructor() { this.menuLike = true; this.page = 0; this.items = historyList().slice().reverse(); this.confirmClear = false; }
-  back() { setScreen(new Menu()); }
+  back() { setScreen(new Home()); }
   rows() { return this.items.slice(this.page * 9, this.page * 9 + 9).map((h, k) => { const y = 160 + k * 54; return [h, R(80, y, 700, 46), R(790, y + 6, 110, 34)]; }); }
   click(p) {
     if (inR(R(80, 680, 200, 50), p)) return this.back();
@@ -2420,7 +2422,7 @@ class SavedList {
     this.games = this.coll === null ? all : all.filter(g => (g.collection || "") === this.coll);
     this.page = Math.min(this.page, Math.max(0, Math.ceil(this.games.length / 9) - 1));
   }
-  back() { setScreen(new Menu()); }
+  back() { setScreen(new Home()); }
   tabs() {                                          // [value, label, rect]: All, Unsorted, the collections, + New
     const list = [[null, "All"], ["", "Unsorted"]], shown = this.colls.slice(this.tabOff, this.tabOff + 4);
     for (const c of shown) list.push([c, c]);
@@ -2536,14 +2538,9 @@ class Menu {
     return items;
   }
   click(p) {
-    if (inR(R(20, 16, 250, 40), p)) { prompt.show("Your name", settings.name, n => { settings.name = n.slice(0, 16); saveSettings(); }); return; }
+    if (inR(R(20, 16, 160, 40), p)) { setScreen(new Home()); return; }
     if (inR(R(W - 230, 16, 210, 40), p)) { toggleFullscreen(); return; }
-    if (inR(R(W - 230, 64, 122, 40), p)) { setScreen(new SavedList()); return; }
-    if (inR(R(W - 102, 64, 82, 40), p)) { setScreen(new HistoryList()); return; }
-    if (inR(R(710, 222, 190, 48), p)) { setScreen(new Analysis(menuState.variant, null, null)); return; }
-    if (inR(R(500, 222, 190, 48), p)) { setScreen(app.lobby); return; }
-    if (inR(R(80, 670, 220, 50), p)) { setScreen(app.inbox); return; }
-    if (inR(R(700, 670, 220, 50), p)) { openTournament(); return; }
+    if (inR(R(710, 222, 190, 48), p)) { setScreen(new Analysis(menuState.variant, null, () => new Menu())); return; }
     for (const [kind, val, , r] of this.layout()) if (inR(r, p)) {
       if (kind === "teams") { if (is4(menuState.variant)) menuState.teams = !menuState.teams; }
       else if (kind === "coach") menuState.coach = !menuState.coach;
@@ -2561,17 +2558,12 @@ class Menu {
       setScreen(g);
     }
   }
-  key(e) { if (e.key === "Enter") { this.start(); return true; } return false; }
+  key(e) { if (e.key === "Enter") { this.start(); return true; } if (e.key === "Escape") { setScreen(new Home()); return true; } return false; }
   draw() {
-    text("PYGAME CHESS", 72, W / 2, 60, TEXT, {center: true});
-    button(R(20, 16, 250, 40), "Name: " + myName());
+    text("PLAY BOTS", 64, W / 2, 50, TEXT, {center: true});
+    button(R(20, 16, 160, 40), "Back");
     button(R(W - 230, 16, 210, 40), "Fullscreen (F11)", !!document.fullscreenElement);
-    button(R(W - 230, 64, 122, 40), "Saved games");
-    button(R(W - 102, 64, 82, 40), "History");
     button(R(710, 222, 190, 48), "Analysis board");
-    button(R(500, 222, 190, 48), "Online play");
-    app.inbox.drawButton(R(80, 670, 220, 50));
-    button(R(700, 670, 220, 50), app.tclient || (app.td && app.td.phase !== "setup") ? "Tournament (live)" : "Tournament", !!(app.tclient || (app.td && app.td.phase !== "setup")));
     text("Variant", 28, 80, 84, MUTED); text("Bot strength (Elo, approximate)", 28, 80, 288, MUTED);
     text(is4(menuState.variant) ? "Your color" + (menuState.teams ? (menuState.side4 === "red" ? "  (ally: Yellow)" : "  (your ally sits opposite you)") : "") : "Your side", 28, 80, 440, MUTED);
     for (const [kind, val, label, r] of this.layout()) {
@@ -2583,7 +2575,6 @@ class Menu {
     let y = 534;
     const descr = DESCR[menuState.variant] + (menuState.teams && is4(menuState.variant) ? " TEAMS 2v2: Red + Yellow vs Blue + Green. Allies never capture, shoot or blast each other." : "");
     for (const l of wrap(descr, 23, 860).slice(0, 4)) { text(l, 23, W / 2, y, TEXT, {center: true}); y += 25; }
-    text("Browser version " + window.PGC_VERSION + "  -  Online play: other browsers by code, Python players by IP address", 19, W / 2, 632, MUTED, {center: true});
     button(R(W / 2 - 110, 665, 220, 60), "START GAME");
   }
 }
@@ -2666,11 +2657,12 @@ function peerServer() {                 // "wss://0.peerjs.com:443/peerjs" -> Pe
 const Online = {
   state: "off", error: "", peer: null, incoming: [], waiters: [], retry: 0, takenTries: 0, dials: new Map(), retryTimer: null,
   code() {
+    if (useServer()) return Srv.code || "...";
     if (!settings.online_code || !CODE_RE.test(settings.online_code)) { settings.online_code = newCode(); settings.online_token = randomId(16); saveSettings(); }
     if (!settings.online_token) { settings.online_token = randomId(16); saveSettings(); }
     return settings.online_code;
   },
-  supported() { return !!(window.RTCPeerConnection && window.WebSocket && window.Peer); },
+  supported() { return useServer() ? !!window.WebSocket : !!(window.RTCPeerConnection && window.WebSocket && window.Peer); },
   // Only one tab per browser may use the code (tabs share it): the newest tab takes over, older ones step aside.
   tab: randomId(8), chan: null,
   claim() {
@@ -2688,11 +2680,13 @@ const Online = {
   diag(what) { try { console.info("[pgc online] " + what); } catch (e) {} },
   // Background tabs get their timers slowed down, so the service may drop us there: reconnect as soon as the tab is back.
   wake() {
+    if (useServer()) { if (!document.hidden && settings.online !== false && this.state === "error") { Srv.retry = 0; Srv.start(); } return; }
     if (document.hidden || !settings.online || this.state !== "error") return;
     this.retry = 0; this.diag("tab visible again - reconnecting"); this.start();
   },
   socketOpen() { try { const ws = this.peer._socket._socket; return !!ws && ws.readyState === 1; } catch (e) { return false; } },
   start() {
+    if (useServer()) { if (!settings.online) { settings.online = true; saveSettings(); } Srv.start(); return; }
     if (!this.supported()) { this.state = "error"; this.error = "This browser can't make direct connections (no WebRTC)"; return; }
     if (!settings.online) { settings.online = true; saveSettings(); }
     this.claim();
@@ -2756,7 +2750,7 @@ const Online = {
       this.lost("Codes unavailable: can't reach the PeerJS service - retrying (IP addresses still work)");
     }
   },
-  stop() { settings.online = false; saveSettings(); this.state = "off"; this.error = ""; this.hangUp(); },
+  stop() { settings.online = false; saveSettings(); this.state = "off"; this.error = ""; if (useServer()) Srv.stop(); else this.hangUp(); },
   ready() {
     if (this.state === "on") return Promise.resolve(true);
     this.start();
@@ -2779,6 +2773,7 @@ const Online = {
     setTimeout(() => { if (!done) { done = true; try { dc.close(); } catch (e) {} } }, DIAL_WAIT);
   },
   dial(code) {
+    if (useServer()) return Srv.dial(code);
     if (code === this.code()) return Promise.reject("That's your own code");
     return this.dialPeer("pgc-" + code, code, DIAL_WAIT, "Nobody is online with code " + code,
                          "Couldn't connect to " + code + " - your networks may block it (playing by IP address still works)");
@@ -3326,7 +3321,7 @@ const validTinvite = m => m.proto === NET_PROTO && (LAN_VARIANTS.has(m.variant) 
 
 // ---- the app's online state ------------------------------------------------------------------------------------
 const app = {lobby: null, inbox: null, td: null, tclient: null, tview: null, parked: null, finder: null};
-function screenFor(name) { return {online: app.lobby, challenges: app.inbox, tournament: app.tview}[name] || new Menu(); }
+function screenFor(name) { return {online: app.lobby, challenges: app.inbox, tournament: app.tview, home: new Home()}[name] || new Menu(); }
 function beginNetGame(g) { setScreen(g); }
 function switchGame(g) {
   if (screen && screen !== g && screen.net && screen.close) { screen.dead = true; screen.close(); }
@@ -3366,7 +3361,7 @@ class Lobby {
   }
   remember() { store.set("addresses", {slots: this.slots.map(s => s.text), watch: this.watch.text, join: this.join.text}); }
   say(msg, color = MUTED) { this.status = msg; this.statusColor = color; }
-  back() { this.cancel(""); this.stopWatch(); this.stopJoin(); setScreen(new Menu()); }
+  back() { this.cancel(""); this.stopWatch(); this.stopJoin(); setScreen(new Home()); }
   four() { return is4(this.active ? this.cVariant : menuState.variant); }
   nSlots() { return this.four() ? 3 : 1; }
   inputRect(i) { return R(250, 250 + i * 56, 380, 44); }
@@ -3573,13 +3568,14 @@ class Lobby {
 }
 function onlineHeader(x, y) {
   const st = Online.state;
-  const msg = st === "on" ? "Your code:  " + Online.code() + "   - browsers can challenge you with it" :
+  const msg = st === "on" ? "Your code:  " + Online.code() + (useServer() ? "" : "   - browsers can challenge you with it") :
               st === "connecting" ? "Going online..." : st === "error" ? Online.error : st === "elsewhere" ? "Your code is in use in another tab" : "Receiving challenges is off";
   const err = st === "error", head = err ? Online.error.split(" (")[0].split(" - ")[0] : msg;
   text(head, 28, x, y, st === "on" ? ACCENT : err ? ERR : MUTED);
   button(R(670, 92, 250, 40), st === "elsewhere" ? "Use it in this tab" : "Receive challenges: " + (st === "off" ? "OFF" : "ON"), st === "on");
   if (st === "elsewhere") { text("Another tab of this browser took over your code. Close the other tab, or press the button to use it here.", 18, x, y + 34, TEXT); return; }
-  text(err ? "Retrying on its own. Playing Python players by IP address still works - only browser codes need the PeerJS service." :
+  text(useServer() ? (err ? "Retrying on its own. Check the server address in Settings." : "Through your server (" + serverAddr() + "): codes reach browsers and Python players, on any network.") :
+       err ? "Retrying on its own. Playing Python players by IP address still works - only browser codes need the PeerJS service." :
        "Python players can't reach browsers, so you connect to them: type their IP address. Codes work across networks.", 18, x, y + 34, err ? TEXT : MUTED);
 }
 
@@ -3590,7 +3586,7 @@ class Inbox {
   remove(e, send) { if (send) e.peer.send(send); e.peer.close(); const k = this.entries.indexOf(e); if (k >= 0) this.entries.splice(k, 1); if (e === this.joined) this.joined = null; }
   declineAll(keep) { for (const e of this.entries.slice()) if (e !== keep) this.remove(e, {type: "decline", reason: "busy"}); }
   busy() { return !!(app.tclient || (app.td && app.td.phase !== "setup") || app.parked || (screen && screen.net)); }
-  back() { setScreen(new Menu()); }
+  back() { setScreen(app.lobby); }
   spectate(e, msg) {
     const g = (screen instanceof NetGame2 || screen instanceof NetGame4) ? screen : null, who = String(msg.name || e.peer.addr).slice(0, 20);
     if (msg.proto !== NET_PROTO) this.remove(e, {type: "decline", reason: "different game version"});
@@ -3830,7 +3826,7 @@ class TDirector {
   maxRounds() { return tLayout(menuState.variant, this.teams())[2]; }
   nPlayers() { if (this.phase === "setup") this.rounds = Math.max(1, Math.min(this.rounds, this.maxRounds())); return tRoundSizes(this.phase === "setup" ? menuState.variant : this.v, this.phase === "setup" ? this.teams() : this.tm, this.rounds)[0]; }
   say(msg, color = MUTED) { this.status = msg; this.statusColor = color; }
-  back() { setScreen(new Menu()); }
+  back() { setScreen(app.lobby); }
   slotRect(i) { return R(80 + Math.floor(i / 8) * 215, 220 + (i % 8) * 40, 200, 34); }
   beginInvites() {
     this.me.name = myName();
@@ -4109,7 +4105,7 @@ class TClient {                                       // a player in someone els
   leave() {
     dropParked(); this.conn.close();
     if (screen && screen.backTo === "tournament" && screen.net) { screen.dead = true; screen.close(); }
-    app.tclient = null; setScreen(new Menu());
+    app.tclient = null; setScreen(app.lobby);
   }
   pump() {
     for (let msg = this.conn.get(); msg; msg = this.conn.get()) {
@@ -4136,7 +4132,7 @@ class TClient {                                       // a player in someone els
 
 class TView {                                         // the bracket screen (organizer and players)
   constructor() { this.menuLike = true; this.selected = null; }
-  back() { setScreen(new Menu()); }
+  back() { setScreen(app.lobby); }
   source() {
     if (app.td && app.td.phase !== "setup") return [app.td.state(), app.td.me.slot, true];
     if (app.tclient) return [app.tclient.state, app.tclient.slot, false];
@@ -4179,7 +4175,7 @@ class TView {                                         // the bracket screen (org
     if (inR(R(550, 690, 190, 46), p) && app.parked) return returnToMatch();
     if (inR(R(300, 690, 230, 46), p)) {
       if (director) { dropParked(); app.td.shutdown(); app.td = null; } else if (app.tclient) app.tclient.leave();
-      setScreen(new Menu()); return;
+      setScreen(app.lobby); return;
     }
     if (!st || (app.parked && !app.parked.result)) return;
     const src = director ? app.td : app.tclient;
@@ -4267,9 +4263,20 @@ class MatchFinder {
     if (!Online.supported()) { this.say("This browser can't make direct connections (no WebRTC).", ERR); return; }
     this.variant = v; this.rated = settings.rated !== false; this.state = "searching"; this.since = performance.now();
     this.say("Going online...");
+    if (useServer()) { this.serverSearch(++this.run); return; }
     this.search(++this.run, MM_SLOTS, true);
   }
-  cancel(msg = "Stopped searching.", color = MUTED) { this.run++; this.state = "idle"; this.pendingHello = false; clearTimeout(this.lowTimer); this.release(true); this.say(msg, color); }
+  async serverSearch(run) {
+    if (!await Online.ready()) { if (run === this.run) this.cancel(Online.error || "Can't reach the server.", ERR); return; }
+    if (run !== this.run) return;
+    Srv.onMatch = (c, m) => {
+      if (run !== this.run || this.state !== "searching" || !LAN_VARIANTS.has(m.variant) || (m.side !== 1 && m.side !== -1)) { c.close(); return; }
+      this.matched(c, m.side, m.opp, m.rated && Number.isFinite(m.opp_rating) ? m.opp_rating : null);
+    };
+    Srv.queue(this.variant, this.rated);
+    this.say("Waiting for an opponent - you're in the queue (" + Srv.online + " online).");
+  }
+  cancel(msg = "Stopped searching.", color = MUTED) { this.run++; this.state = "idle"; this.pendingHello = false; clearTimeout(this.lowTimer); this.release(true); if (useServer()) Srv.unqueue(); this.say(msg, color); }
   release(destroy) { const h = this.holder; this.holder = null; this.slot = -1; if (h) try { if (destroy) h.destroy(); else h.disconnect(); } catch (e) {} }
   async search(run, upto, claim) {
     if (!await Online.ready()) { if (run === this.run) this.cancel(Online.error || "Can't reach the PeerJS service.", ERR); return; }
@@ -4351,11 +4358,27 @@ class MatchFinder {
   click(p) {
     if (inR(R(80, 690, 200, 46), p)) return this.back();
     if (inR(R(300, 690, 200, 46), p)) return setScreen(new HistoryList());
+    if (useServer()) for (const [pl, , btn] of this.playerRows()) if (inR(btn, p) && pl.status !== "playing" && pl.code) {
+      if (is4(menuState.variant)) { menuState.variant = "normal"; store.set("menu", menuState); }
+      app.lobby.slots[0].text = pl.code; setScreen(app.lobby); app.lobby.challenge(); return;
+    }
     if (inR(R(670, 92, 250, 40), p)) { if (Online.state === "off" || Online.state === "elsewhere") Online.start(); else { this.cancel(); Online.stop(); } return; }
     if (inR(R(80, 236, 200, 46), p) && this.state === "idle") { settings.rated = settings.rated === false; saveSettings(); return; }
     if (inR(R(W / 2 - 130, 320, 260, 60), p)) { if (this.state === "idle") this.start(); else this.cancel(); }
   }
   key(e) { if (e.key === "Enter") { if (this.state === "idle") this.start(); return true; } return false; }
+  playerRows() { return Srv.players.slice(0, 5).map((p, n) => [p, R(80, 528 + n * 30, 640, 27), R(620, 528 + n * 30, 100, 27)]); }
+  drawPlayers() {
+    if (Online.state === "on" && performance.now() - Srv.playersAt > 5000) Srv.who();
+    text("Players online - click Challenge to play one (" + VARIANT_LABEL[is4(menuState.variant) ? "normal" : menuState.variant] + ")", 22, 80, 498, MUTED);
+    if (!Srv.players.length) text(Online.state === "on" ? "Nobody else is online right now." : "Not connected to the server.", 20, 80, 534, MUTED);
+    for (const [p, row, btn] of this.playerRows()) {
+      rrect(row, "rgb(28,26,24)", 6);
+      text(String(p.name || "?").slice(0, 16), 22, row.x + 10, row.y + 5);
+      text(p.code + "   " + (p.client === "web" ? "browser" : "Python") + (p.status && p.status !== "idle" ? "  - " + p.status : ""), 18, row.x + 220, row.y + 7, MUTED);
+      button(btn, "Challenge", false, p.status !== "playing");
+    }
+  }
   draw() {
     text("FIND A MATCH", 64, W / 2, 46, TEXT, {center: true});
     onlineHeader(80, 100);
@@ -4366,6 +4389,7 @@ class MatchFinder {
     button(R(W / 2 - 130, 320, 260, 60), this.state === "idle" ? "Find an opponent" : "Cancel", this.state !== "idle", !(this.state === "idle" && is4(v)));
     if (this.state === "searching") { const t = Math.floor((performance.now() - this.since) / 1000); text("Searching  " + Math.floor(t / 60) + ":" + String(t % 60).padStart(2, "0"), 26, W / 2, 402, ACCENT, {center: true}); }
     if (this.status) for (const [k, l] of wrap(this.status, 22, 880).slice(0, 2).entries()) text(l, 22, W / 2, 440 + k * 24, this.statusColor, {center: true});
+    if (useServer()) { this.drawPlayers(); button(R(80, 690, 200, 46), "Back"); button(R(300, 690, 200, 46), "Game history"); return; }
     let y = 520;
     for (const l of wrap("You're paired with another browser searching for the same mode - rated players only with rated, unrated with unrated. Rated games change both players' ratings (everyone starts at " + START_RATING + "); leaving a rated game counts as a loss. You can play bots while you wait: the game opens as soon as someone is found.", 20, 840))
     { text(l, 20, 80, y, MUTED); y += 24; }
@@ -4373,8 +4397,285 @@ class MatchFinder {
   }
 }
 
+
+// ===============================================================================================================
+// The central server (server/chess_server.py): codes, matchmaking, players online, the daily puzzle.
+// Every player connects OUT to it, so nobody needs PeerJS, a firewall rule or a router change.
+// ===============================================================================================================
+const DEFAULT_SERVER = "";                 // e.g. "203.0.113.5" - the Lightsail server; players can change it in Settings
+const serverAddr = () => (typeof settings.server === "string" ? settings.server : DEFAULT_SERVER).trim();
+const useServer = () => !!serverAddr();
+function serverBase(scheme) {              // "host", "host:port" or "http://host:port/" -> "ws://host:port" / "http://..."
+  let a = serverAddr().replace(/^(wss?|https?):\/\//i, m => { scheme = /^(wss|https)/i.test(m) ? scheme + "s" : scheme; return ""; }).split("/")[0];
+  if (location.protocol === "https:" && !scheme.endsWith("s")) scheme += "s";
+  return scheme + "://" + a;
+}
+const Srv = {
+  ws: null, code: null, online: 0, chans: new Map(), nextCh: 1, pending: new Map(), players: [], playersAt: 0,
+  searching: null, onMatch: null, retry: 0, timer: null, ping: null, lastStatus: null,
+  diag(w) { try { console.info("[pgc server] " + w); } catch (e) {} },
+  start() {
+    if (this.ws && this.ws.readyState <= 1) return;
+    clearTimeout(this.timer);
+    Online.state = "connecting"; Online.error = "";
+    let ws;
+    try { ws = new WebSocket(serverBase("ws") + "/ws"); } catch (e) { this.lost("Bad server address - check Settings"); return; }
+    this.ws = ws;
+    ws.onopen = () => { if (this.ws !== ws) return; this.send({op: "hello", id: this.id(), name: myName(), client: "web", proto: NET_PROTO}); };
+    ws.onmessage = e => { if (this.ws !== ws) return; let m; try { m = JSON.parse(e.data); } catch (x) { return; } if (m && typeof m === "object") this.handle(m); };
+    ws.onclose = () => { if (this.ws === ws) { this.ws = null; this.lost("Can't reach the server - retrying"); } };
+    clearInterval(this.ping);
+    this.ping = setInterval(() => this.send({op: "ping"}), 20000);
+  },
+  id() { if (!settings.server_id) { settings.server_id = "web-" + randomId(24); saveSettings(); } return settings.server_id; },
+  send(m) { if (!this.ws || this.ws.readyState !== 1) return false; try { this.ws.send(JSON.stringify(m)); return true; } catch (e) { return false; } },
+  lost(why) {
+    this.code = null;
+    for (const c of this.chans.values()) c._closed();
+    this.chans.clear();
+    for (const p of this.pending.values()) p.reject(why);
+    this.pending.clear();
+    if (Online.state === "off" || !useServer()) return;
+    Online.state = "error"; Online.error = why;
+    Online.waiters.splice(0).forEach(f => f(false));
+    this.timer = setTimeout(() => { if (useServer() && Online.state === "error") this.start(); }, Math.min(30000, 2000 * 2 ** Math.min(4, this.retry++)));
+  },
+  stop() { clearTimeout(this.timer); clearInterval(this.ping); const ws = this.ws; this.ws = null; if (ws) try { ws.close(); } catch (e) {} this.lost(""); },
+  restart() { this.stop(); if (useServer()) { this.retry = 0; Online.start(); } else Online.state = "off"; },
+  chan(ch, addr) {
+    const c = new Conn(addr);
+    c._send = t => { if (!this.send({op: "data", ch, msg: JSON.parse(t)})) throw new Error("lost the server"); };
+    c._close = () => { this.send({op: "close", ch}); this.chans.delete(ch); };
+    this.chans.set(ch, c); c.startKeepalive();
+    return c;
+  },
+  handle(m) {
+    const op = m.op;
+    if (op === "welcome") {
+      this.code = String(m.code || ""); this.online = m.online | 0; this.retry = 0; this.lastStatus = null;
+      Online.online();
+      if (this.searching) this.send(Object.assign({op: "queue"}, this.searching));
+    } else if (op === "data") { const c = this.chans.get(m.ch); if (c && m.msg && typeof m.msg === "object") { c.lastRx = performance.now(); if (m.msg.type !== "ping") c.q.push(m.msg); } }
+    else if (op === "incoming") Online.incoming.push(this.chan(m.ch, String(m.from || "?")));
+    else if (op === "opened" || op === "fail") {
+      const p = this.pending.get(m.ch); if (!p) return; this.pending.delete(m.ch);
+      if (op === "opened") p.resolve(this.chan(m.ch, p.code)); else p.reject(String(m.why || "Couldn't connect"));
+    } else if (op === "close") { const c = this.chans.get(m.ch); if (c) { this.chans.delete(m.ch); c._closed(); } }
+    else if (op === "players") { this.players = Array.isArray(m.list) ? m.list.filter(p => p && typeof p === "object") : []; this.online = m.online | 0 || this.online; }
+    else if (op === "matched") {
+      this.searching = null;
+      const c = this.chan(m.ch, String(m.opp_code || "match"));
+      if (this.onMatch) this.onMatch(c, m); else c.close();
+    }
+  },
+  dial(code) {
+    return new Promise(async (resolve, reject) => {
+      if (!await Online.ready()) { reject(Online.error || "Not connected to the server"); return; }
+      if (code === this.code) { reject("That's your own code"); return; }
+      const ch = this.nextCh++;
+      const timer = setTimeout(() => { if (this.pending.has(ch)) { this.pending.delete(ch); reject("The server didn't answer"); } }, 10000);
+      this.pending.set(ch, {code, resolve: c => { clearTimeout(timer); resolve(c); }, reject: w => { clearTimeout(timer); reject(w); }});
+      if (!this.send({op: "open", ch, to: code})) { this.pending.delete(ch); clearTimeout(timer); reject("Lost the server"); }
+    });
+  },
+  queue(variant, rated) { this.searching = {variant, rated: !!rated, rating: ratingOf(variant)}; this.send(Object.assign({op: "queue"}, this.searching)); },
+  unqueue() { if (this.searching) { this.searching = null; this.send({op: "unqueue"}); } },
+  who() { this.playersAt = performance.now(); this.send({op: "who"}); },
+  status(s) { if (s !== this.lastStatus && this.send({op: "status", status: s})) this.lastStatus = s; },
+};
+
+// ---- themes ---------------------------------------------------------------------------------------------------
+const BOARD_THEMES = [["wood", "Wood", [238, 216, 180], [172, 128, 92]], ["green", "Green", [235, 236, 208], [119, 149, 86]],
+  ["blue", "Blue", [222, 230, 236], [120, 150, 178]], ["gray", "Slate", [214, 214, 210], [128, 130, 134]],
+  ["purple", "Purple", [232, 222, 242], [146, 116, 178]], ["coral", "Coral", [246, 226, 214], [206, 118, 98]]];
+const PIECE_THEMES = [["classic", "Classic", [[246, 246, 240], [40, 40, 40], [28, 28, 30], [210, 210, 205]]],
+  ["ivory", "Ivory & Ebony", [[255, 240, 208], [96, 66, 34], [70, 44, 26], [236, 210, 168]]],
+  ["ocean", "Ocean", [[228, 244, 255], [24, 66, 118], [26, 64, 126], [196, 224, 255]]],
+  ["royal", "Gold & Purple", [[246, 206, 84], [92, 62, 6], [88, 44, 132], [238, 210, 120]]],
+  ["neon", "Neon", [[120, 255, 226], [0, 70, 64], [255, 92, 200], [80, 0, 56]]],
+  ["mono", "Outline", [[255, 255, 255], [0, 0, 0], [110, 110, 110], [255, 255, 255]]]];
+let PIECE_COLORS = PIECE_THEMES[0][2];
+function applyTheme() {
+  const b = BOARD_THEMES.find(t => t[0] === settings.board_theme) || BOARD_THEMES[0];
+  LIGHT = rgb(b[2]); DARK = rgb(b[3]);
+  PIECE_COLORS = (PIECE_THEMES.find(t => t[0] === settings.piece_theme) || PIECE_THEMES[0])[2];
+}
+
+// ---- home screen ------------------------------------------------------------------------------------------------
+const today = () => { const d = new Date(), p = n => String(n).padStart(2, "0"); return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()); };
+class Home {
+  constructor() { this.menuLike = true; this.isGame = false; this.note = ""; this.loading = false; }
+  rects() {
+    const big = [["bots", "Play bots"], ["online", "Play online"], ["puzzle", "Daily puzzle"], ["settings", "Settings"]];
+    const small = [["saved", "Saved games"], ["history", "History"], ["analysis", "Analysis board"], ["fullscreen", "Fullscreen (F11)"]];
+    return big.map(([k, l], n) => [k, l, R(W / 2 - 200, 190 + n * 84, 400, 68)]).concat(small.map(([k, l], n) => [k, l, R(80 + n * 215, 560, 200, 48)]));
+  }
+  click(p) {
+    for (const [k, , r] of this.rects()) if (inR(r, p)) {
+      if (k === "bots") setScreen(new Menu());
+      else if (k === "online") setScreen(app.lobby);
+      else if (k === "puzzle") this.openPuzzle();
+      else if (k === "settings") setScreen(new SettingsScreen());
+      else if (k === "saved") setScreen(new SavedList());
+      else if (k === "history") setScreen(new HistoryList());
+      else if (k === "analysis") setScreen(new Analysis(is4(menuState.variant) ? "normal" : menuState.variant, null, null));
+      else if (k === "fullscreen") toggleFullscreen();
+    }
+  }
+  async openPuzzle() {
+    if (this.loading) return;
+    if (!useServer()) { this.note = "Couldn't load the puzzle: no server set - add one in Settings"; return; }
+    this.loading = true; this.note = "Loading today's puzzle...";
+    try {
+      const r = await fetch(serverBase("http") + "/api/puzzle?date=" + today(), {cache: "no-store"});
+      const d = await r.json(), p = d && d.puzzle;
+      if (!p) throw new Error("there's no puzzle yet - check back later");
+      if (!(Array.isArray(p.sq) && p.sq.length === 64 && (p.turn === 1 || p.turn === -1) && Array.isArray(p.solution) && p.solution.length)) throw new Error("the server sent a puzzle this version can't read");
+      this.note = ""; if (screen === this) setScreen(new Puzzle(p));
+    } catch (e) { this.note = "Couldn't load the puzzle: " + (e && e.message && !/fetch|NetworkError|Load failed/i.test(e.message) ? e.message : "can't reach the server"); }
+    this.loading = false;
+  }
+  draw() {
+    text("PYGAME CHESS", 80, W / 2, 80, TEXT, {center: true});
+    text("Playing as " + myName(), 24, W / 2, 140, MUTED, {center: true});
+    const solved = !!(settings.puzzles_solved || {})[today()], n = app.inbox.ready().length;
+    for (const [k, l, r] of this.rects()) {
+      const big = r.h > 60;
+      button(r, big ? "" : l, k === "fullscreen" && !!document.fullscreenElement);
+      if (big) text(l, 36, r.x + r.w / 2, r.y + r.h / 2, TEXT, {center: true});
+      const note = k === "online" ? (n ? n + " challenge" + (n > 1 ? "s" : "") : useServer() && Online.state === "on" ? Srv.online + " online" : "") : k === "puzzle" && solved ? "solved today" : "";
+      if (note) text(note, 20, r.x + r.w - 14, r.y + 10, ACCENT, {right: true});
+    }
+    if (this.note) text(this.note, 22, W / 2, 640, this.note.startsWith("Couldn't") ? ERR : MUTED, {center: true});
+    text("Browser version " + window.PGC_VERSION + "  -  " + (useServer() ? (Online.state === "on" ? "online as " + Srv.code + " (" + Srv.online + " online)" : Online.state === "error" ? "can't reach the server - retrying" : "connecting to the server...") : "no server set (Settings) - codes use the PeerJS service"), 19, W / 2, 700, Online.state === "on" ? ACCENT : MUTED, {center: true});
+  }
+}
+
+class SettingsScreen {
+  constructor() { this.menuLike = true; this.isGame = false; }
+  boardRects() { return BOARD_THEMES.map(([k, l], n) => [k, l, R(80 + n * 140, 236, 130, 46)]); }
+  pieceRects() { return PIECE_THEMES.map(([k, l], n) => [k, l, R(80 + (n % 3) * 280, 350 + Math.floor(n / 3) * 56, 270, 48)]); }
+  back() { setScreen(new Home()); }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    if (inR(R(80, 120, 360, 46), p)) { prompt.show("Your name", settings.name, n => { settings.name = n.slice(0, NAME_MAX); saveSettings(); if (useServer()) Srv.send({op: "name", name: myName()}); }); return; }
+    if (inR(R(80, 560, 420, 46), p) || inR(R(512, 560, 150, 46), p)) {
+      prompt.show("Server address (empty = no server)", serverAddr(), v => { settings.server = v.replace(/\s+/g, "").slice(0, 80); saveSettings(); Srv.restart(); });
+      return;
+    }
+    for (const [k, , r] of this.boardRects()) if (inR(r, p)) { settings.board_theme = k; saveSettings(); applyTheme(); }
+    for (const [k, , r] of this.pieceRects()) if (inR(r, p)) { settings.piece_theme = k; saveSettings(); applyTheme(); }
+  }
+  key(e) { if (e.key === "Escape") { this.back(); return true; } return false; }
+  draw() {
+    text("SETTINGS", 64, W / 2, 50, TEXT, {center: true});
+    text("Your name (other players see it)", 24, 80, 96, MUTED);
+    button(R(80, 120, 360, 46), myName());
+    text("Click to change", 18, 452, 134, MUTED);
+    text("Board", 28, 80, 204, MUTED);
+    for (const [k, l, r] of this.boardRects()) {
+      const t = BOARD_THEMES.find(x => x[0] === k);
+      button(r, "", (settings.board_theme || "wood") === k);
+      for (let i = 0; i < 4; i++) { ctx.fillStyle = rgb(i % 2 ? t[3] : t[2]); ctx.fillRect(r.x + 8 + i * 13, r.y + 10, 13, 26); }
+      text(l, 22, r.x + 66, r.y + 14);
+    }
+    text("Pieces", 28, 80, 318, MUTED);
+    for (const [k, l, r] of this.pieceRects()) {
+      const [wf, wo, bf, bo] = PIECE_THEMES.find(x => x[0] === k)[2];
+      button(r, "", (settings.piece_theme || "classic") === k);
+      drawImg(pieceImg(KNIGHT, wf, wo, 36), r.x + 26, r.y + r.h / 2, 36);
+      drawImg(pieceImg(QUEEN, bf, bo, 36), r.x + 60, r.y + r.h / 2, 36);
+      text(l, 24, r.x + 98, r.y + 14);
+    }
+    const px = 820, py = 96, c = 40;
+    for (let rr = 0; rr < 4; rr++) for (let cc = 0; cc < 4; cc++) { ctx.fillStyle = (rr + cc) % 2 ? DARK : LIGHT; ctx.fillRect(px + cc * c, py + rr * c, c, c); }
+    for (const [cc, rr, p] of [[0, 0, -ROOK], [1, 0, -KING], [2, 1, -PAWN], [1, 2, KNIGHT], [3, 3, KING], [0, 3, QUEEN]]) {
+      const [wf, wo, bf, bo] = PIECE_COLORS;
+      drawImg(pieceImg(Math.abs(p), p > 0 ? wf : bf, p > 0 ? wo : bo, c), px + cc * c + c / 2, py + rr * c + c / 2, c);
+    }
+    text("Online server", 28, 80, 492, MUTED);
+    text("The address of the Pygame Chess server you play through (host or host:port). Empty = PeerJS codes as before.", 20, 80, 526, MUTED);
+    button(R(80, 560, 420, 46), serverAddr() || "(none)"); button(R(512, 560, 150, 46), "Change");
+    const st = useServer() ? (Online.state === "on" ? "Connected - your code: " + Srv.code + "  (" + Srv.online + " online)" : Online.state === "error" ? Online.error : "Connecting...") : "";
+    if (st) text(st, 22, 80, 620, Online.state === "on" ? ACCENT : MUTED);
+    button(R(80, 680, 200, 50), "Back");
+  }
+}
+
+// ---- the daily puzzle -------------------------------------------------------------------------------------------
+class Puzzle extends Game2 {
+  constructor(p) {
+    super("normal", E.ELOS[0], p.turn);
+    this.puzzle = p; this.solution = p.solution.map(m => m.slice(0, 3)); this.title = "Daily puzzle"; this.isReplay = true; this.noHistory = true;
+    this.reset();
+  }
+  reset() {
+    const p = this.puzzle, b = new E.Board("normal");
+    b.sq = p.sq.slice(); b.turn = p.turn; b.castle = String(p.castle || "").replace(/[^KQkq]/g, ""); b.ep = Number.isInteger(p.ep) ? p.ep : -1;
+    b.halfmove = 0; b.kings = {1: b.sq.indexOf(KING), "-1": b.sq.indexOf(-KING)}; b.history = [b.key()];
+    this.board = b; this.legal = b.legal(); this.moves = []; this.log = []; this.last = null; this.anim = null;
+    this.step = 0; this.mistakes = 0; this.hints = 0; this.result = null; this.replyAt = 0; this.note = ""; this.noteCol = MUTED; this.hintSq = -1;
+    this.cancel();
+  }
+  ok(m) {
+    const exp = this.solution[this.step];
+    if (E.sameMove(m, exp) || (m[0] === exp[0] && m[1] === exp[1] && exp[2] === 4 && m[2] === 4)) return true;
+    if (this.step === this.solution.length - 1) { const b = this.board.copy(); b.make(m); return !b.legal().length && b.in_check(); }
+    return false;
+  }
+  play(m) {
+    if (this.board.turn === this.human && !this.result) {
+      if (!this.ok(m)) { this.mistakes++; this.note = "Not the move - try again"; this.noteCol = ERR; this.cancel(); return; }
+      this.note = this.step < this.solution.length - 1 ? "Correct!" : ""; this.noteCol = ACCENT;
+    }
+    this.hintSq = -1;
+    super.play(m); this.result = null; this.step++;
+    if (this.step >= this.solution.length) {
+      this.result = this.mistakes || this.hints ? "Solved" : "Solved!";
+      const s = settings.puzzles_solved || {};
+      if (!s[this.puzzle.date]) { s[this.puzzle.date] = {mistakes: this.mistakes, hints: this.hints}; settings.puzzles_solved = s; saveSettings(); }
+    } else if (this.board.turn !== this.human) this.replyAt = performance.now() + 700;
+  }
+  update() {
+    if (!this.replyAt || performance.now() < this.replyAt || this.animating()) return;
+    this.replyAt = 0;
+    const exp = this.solution[this.step], mv = this.legal.find(x => E.sameMove(x, exp));
+    if (!mv) { this.result = "This puzzle's solution doesn't fit the position"; return; }
+    super.play(mv); this.result = null; this.step++;
+  }
+  myTurn() { return !this.replyAt && this.board.turn === this.human; }
+  reviewButtons() { return []; }
+  buttons() { return [["Menu", R(760, 650, 205, 40)], ["Retry", R(975, 650, 205, 40)], ["Hint", R(760, 700, 205, 40)], ["Flip board", R(975, 700, 205, 40)]]; }
+  back() { setScreen(new Home()); }
+  press(label) {
+    if (label === "Menu") this.back();
+    else if (label === "Retry") this.reset();
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Hint" && !this.result && this.myTurn()) { this.hints++; this.hintSq = this.solution[this.step][0]; this.note = "Hint: move the highlighted piece"; this.noteCol = "rgb(200,190,120)"; }
+  }
+  subtitle() { return this.puzzle.date + "  -  rating " + (this.puzzle.rating || 1200); }
+  sideText() { return String(this.puzzle.title || ((this.human === 1 ? "White" : "Black") + " to move")).slice(0, 40); }
+  statusText() { return this.result || (this.myTurn() ? "Your move (" + (this.human === 1 ? "White" : "Black") + ")" : "..."); }
+  drawMarks() {
+    super.drawMarks && super.drawMarks();
+    if (this.hintSq >= 0) { const [x, y] = this.sqToXy(this.hintSq); ctx.lineWidth = 5; ctx.strokeStyle = "rgb(250,200,60)"; ctx.strokeRect(x + 3, y + 3, this.cell - 6, this.cell - 6); }
+  }
+  drawLog(px, y) {
+    if (this.note) text(this.note, 26, px, y, this.noteCol);
+    y += 40;
+    if (this.result && this.result.startsWith("Solved")) {
+      const extra = [this.mistakes ? this.mistakes + " wrong move" + (this.mistakes > 1 ? "s" : "") : "", this.hints ? this.hints + " hint" + (this.hints > 1 ? "s" : "") : ""].filter(Boolean);
+      text("Well done!" + (extra.length ? "  (" + extra.join(", ") + ")" : ""), 24, px, y, ACCENT); y += 36;
+    }
+    this.drawMoves(px, y, 640);
+  }
+  draw() { super.draw(); if (this.result && !this.anim) overlay(this.result, "Retry to solve it again, or go back to the menu"); }
+}
+
 app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder();
+applyTheme();
 function netTick() {
+  if (useServer() && Online.state === "on") Srv.status(app.inbox.busy() ? "playing" : app.finder.state === "searching" ? "searching" : "idle");
   app.lobby.pump(); app.inbox.pump();
   if (app.td) app.td.pump();
   if (app.tclient) app.tclient.pump();
@@ -4398,7 +4699,7 @@ function netOverlay() {
   }
 }
 settlePending();
-if (settings.online && Online.supported()) setTimeout(() => Online.start(), 500);
+if ((settings.online || (useServer() && settings.online !== false)) && Online.supported()) setTimeout(() => Online.start(), 500);
 document.addEventListener("visibilitychange", () => Online.wake());
 window.addEventListener("pageshow", () => Online.wake());
 window.addEventListener("focus", () => Online.wake());
@@ -4410,7 +4711,7 @@ setInterval(() => {                                   // a hidden tab gets no an
 // ---------------------------------------------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------------------------------------------
-setScreen(new Menu());
+setScreen(new Home());
 function frame() {
   if (window.__pgcStop) return;
   try {
@@ -4431,7 +4732,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__pgc = {E, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+window.__pgc = {E, Home, SettingsScreen, Puzzle, Srv, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
 if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
 })();
 
