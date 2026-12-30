@@ -46,6 +46,9 @@ DIAG = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
 KG_D = ORTH + DIAG
 CASTLE_RM = {0: "Q", 7: "K", 56: "q", 63: "k", 4: "KQ", 60: "kq"}
 
+PASSED = [0, 5, 10, 18, 30, 50, 80, 0]      # passed-pawn bonus by how far it has advanced (normal chess)
+PASSED_END = [v * 3 // 2 for v in PASSED]   # worth more in the endgame
+
 # elo -> (max depth, eval noise in centipawns, chance of a pure random move, seconds per move)
 LEVELS = {
     100: (1, 350, 0.55, 0.5),
@@ -478,6 +481,8 @@ class Board:
 
     # -- evaluation (centipawns, white positive) ----------------------------
     def evaluate(self):
+        if not self.military and not self.army:
+            return self.evaluate_classic()
         sq, cols, rows, cen = self.sq, self.cols, self.rows, self.cen
         VALS = self.vals
         s = 0
@@ -509,6 +514,155 @@ class Board:
             dist = abs(wk // cols - lk // cols) + abs(wk % cols - lk % cols)
             bonus = -cen[lk] * 2 + (cols + rows - dist) * 4
             s += bonus * win
+        return s
+
+    def evaluate_classic(self):
+        """Normal chess: material and piece placement, opening principles (develop the knights and bishops, take
+        the centre, castle, keep the queen home early, don't block the d/e pawns) and long-term structure
+        (passed / doubled / isolated pawns, rooks on open files, the bishop pair, a pawn shield for the king)."""
+        sq, cen = self.sq, self.cen
+        s = npm = 0
+        wfile, bfile = [0] * 8, [0] * 8
+        wmin, bmax = [8] * 8, [-1] * 8          # lowest white pawn / highest black pawn on each file
+        wp, bp, rooks = [], [], []
+        wbish = bbish = 0
+        wq = bq = -1
+        i = -1
+        for p in sq:
+            i += 1
+            if not p:
+                continue
+            if p == 1:
+                r = i >> 3
+                f = i & 7
+                wfile[f] += 1
+                if r < wmin[f]:
+                    wmin[f] = r
+                wp.append(i)
+                s += 100 + r * 3 + (cen[i] >> 1)
+            elif p == -1:
+                r = i >> 3
+                f = i & 7
+                bfile[f] += 1
+                if r > bmax[f]:
+                    bmax[f] = r
+                bp.append(i)
+                s -= 100 + (7 - r) * 3 + (cen[i] >> 1)
+            elif p > 0:
+                if p == 2:
+                    s += 320 + cen[i]
+                    npm += 320
+                elif p == 3:
+                    s += 330 + cen[i]
+                    npm += 330
+                    wbish += 1
+                elif p == 4:
+                    s += 500
+                    npm += 500
+                    rooks.append(i)
+                elif p == 5:
+                    s += 900
+                    npm += 900
+                    wq = i
+            else:
+                if p == -2:
+                    s -= 320 + cen[i]
+                    npm += 320
+                elif p == -3:
+                    s -= 330 + cen[i]
+                    npm += 330
+                    bbish += 1
+                elif p == -4:
+                    s -= 500
+                    npm += 500
+                    rooks.append(i)
+                elif p == -5:
+                    s -= 900
+                    npm += 900
+                    bq = i
+        endgame = npm < self.end_thr * 2
+        # pawn structure: isolated, passed (no enemy pawn ahead on this file or the next ones), doubled
+        for i in wp:
+            r = i >> 3
+            f = i & 7
+            if (f == 0 or not wfile[f - 1]) and (f == 7 or not wfile[f + 1]):
+                s -= 12
+            if bmax[f] <= r and (f == 0 or bmax[f - 1] <= r) and (f == 7 or bmax[f + 1] <= r):
+                s += PASSED_END[r] if endgame else PASSED[r]
+        for i in bp:
+            r = i >> 3
+            f = i & 7
+            if (f == 0 or not bfile[f - 1]) and (f == 7 or not bfile[f + 1]):
+                s += 12
+            if wmin[f] >= r and (f == 0 or wmin[f - 1] >= r) and (f == 7 or wmin[f + 1] >= r):
+                s -= PASSED_END[7 - r] if endgame else PASSED[7 - r]
+        for f in range(8):
+            if wfile[f] > 1:
+                s -= 14 * (wfile[f] - 1)
+            if bfile[f] > 1:
+                s += 14 * (bfile[f] - 1)
+        for i in rooks:                                   # rooks: open / half-open files, the 7th rank
+            f = i & 7
+            if sq[i] > 0:
+                if not wfile[f]:
+                    s += 8 if bfile[f] else 16
+                if i >> 3 == 6:
+                    s += 10
+            else:
+                if not bfile[f]:
+                    s -= 8 if wfile[f] else 16
+                if i >> 3 == 1:
+                    s -= 10
+        if wbish >= 2:
+            s += 30
+        if bbish >= 2:
+            s -= 30
+        wk, bk = self.kings[1], self.kings[-1]
+        if endgame:
+            s += cen[wk] * 3 - cen[bk] * 3
+            if abs(s) > 250:
+                # mop-up: drive the losing king to the edge, bring the winner's king closer
+                win = 1 if s > 0 else -1
+                wki, lk = self.kings[win], self.kings[-win]
+                dist = abs((wki >> 3) - (lk >> 3)) + abs((wki & 7) - (lk & 7))
+                s += (-cen[lk] * 2 + (16 - dist) * 4) * win
+            return s
+        # opening and middlegame
+        s += ((7 - (bk >> 3)) - (wk >> 3)) * 12                              # king off its back rank
+        wu = (sq[1] == 2) + (sq[6] == 2) + (sq[2] == 3) + (sq[5] == 3)
+        bu = (sq[57] == -2) + (sq[62] == -2) + (sq[58] == -3) + (sq[61] == -3)
+        s += 14 * (bu - wu)                                                  # develop the minor pieces
+        if wq >= 0 and wq != 3 and wu >= 2:
+            s -= 10 * wu                                                     # queen out before the pieces
+        if bq >= 0 and bq != 59 and bu >= 2:
+            s += 10 * bu
+        if sq[11] == 1 and sq[19]:
+            s -= 15                                                          # d / e pawn blocked at home
+        if sq[12] == 1 and sq[20]:
+            s -= 15
+        if sq[51] == -1 and sq[43]:
+            s += 15
+        if sq[52] == -1 and sq[44]:
+            s += 15
+        s += 12 * ((sq[27] == 1) + (sq[28] == 1) + (sq[35] == 1) + (sq[36] == 1) -
+                   (sq[27] == -1) - (sq[28] == -1) - (sq[35] == -1) - (sq[36] == -1))      # pawns in the centre
+        castle = self.castle
+        if wk in (1, 2, 6, 7):                                               # castled: likes a pawn shield
+            s += 28
+            f = wk & 7
+            for g in range(max(0, f - 1), min(7, f + 1) + 1):
+                if sq[8 + g] == 1 or sq[16 + g] == 1:
+                    s += 8
+        elif wk in (3, 4, 5) and "K" not in castle and "Q" not in castle:
+            s -= 40                                                          # stuck in the middle
+        if bk in (57, 58, 62, 63):
+            s -= 28
+            f = bk & 7
+            for g in range(max(0, f - 1), min(7, f + 1) + 1):
+                if sq[48 + g] == -1 or sq[40 + g] == -1:
+                    s -= 8
+        elif bk in (59, 60, 61) and "k" not in castle and "q" not in castle:
+            s += 40
         return s
 
     # -- game state --------------------------------------------------------
@@ -714,6 +868,36 @@ def deep_choose(b, legal, depth_max, tlimit):
     return best_m
 
 
+_BOOK_POS = None
+
+
+def book_moves(b):
+    """Opening-book continuations from this position (normal chess): {(from, to): how many book lines play it}."""
+    global _BOOK_POS
+    if b.military or b.army:
+        return {}
+    if _BOOK_POS is None:
+        _BOOK_POS = {}
+        sqn = lambda t: (int(t[1]) - 1) * 8 + ord(t[0]) - 97
+        for line in OPENING_BOOK.split("\n"):
+            bb = Board("normal")
+            for t in line.split():
+                f, to = sqn(t[:2]), sqn(t[2:4])
+                mv = next((m for m in bb.legal() if m[0] == f and m[1] == to), None)
+                if mv is None:
+                    break
+                d = _BOOK_POS.setdefault(bb.key(), {})
+                d[(f, to)] = d.get((f, to), 0) + 1
+                bb.make(mv)
+    return _BOOK_POS.get(b.key(), {})
+
+
+def book_chance(elo):
+    """How often a bot plays a book move when it has one: always from 1300 up."""
+    elo = level({e: e for e in LEVELS}, elo)
+    return 1.0 if elo >= 1300 else 0.8 if elo >= 900 else 0.5 if elo >= 500 else 0.25
+
+
 def choose_move(b, elo, tlimit):
     depth_max, noise, rand_p, _ = level(LEVELS, elo)
     legal = b.legal()
@@ -721,6 +905,12 @@ def choose_move(b, elo, tlimit):
         return None
     if len(legal) == 1:
         return legal[0]
+    book = book_moves(b)
+    if book and random.random() < book_chance(elo):
+        pick = random.choices(list(book), weights=list(book.values()))[0]
+        mv = next((m for m in legal if (m[0], m[1]) == pick), None)
+        if mv is not None:
+            return mv
     if random.random() < rand_p:
         return random.choice(legal)
     random.shuffle(legal)

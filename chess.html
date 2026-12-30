@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 11;
+var PGC_VERSION = 12;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -395,6 +395,7 @@ class Board {
     for (let i = 0; i < moves.length; i++) moves[i] = keyed[i][2];
   }
   evaluate() {
+    if (!this.military && !this.army) return this.evaluateClassic();
     const sq = this.sq, cols = this.cols, rows = this.rows, cen = this.cen, V = this.vals;
     let s = 0, npm = 0;
     for (let i = 0; i < sq.length; i++) {
@@ -418,6 +419,83 @@ class Board {
       const dist = Math.abs(floorDiv(wk, cols) - floorDiv(lk, cols)) + Math.abs(wk % cols - lk % cols);
       s += (-cen[lk] * 2 + (cols + rows - dist) * 4) * win;
     }
+    return s;
+  }
+  // Normal chess: material and piece placement, opening principles (develop the knights and bishops, take the
+  // centre, castle, keep the queen home early, don't block the d/e pawns) and long-term structure (passed / doubled /
+  // isolated pawns, rooks on open files, the bishop pair, a pawn shield for the king).  Same numbers as chess.py.
+  evaluateClassic() {
+    const sq = this.sq, cen = this.cen;
+    let s = 0, npm = 0, wbish = 0, bbish = 0, wq = -1, bq = -1;
+    const wfile = [0, 0, 0, 0, 0, 0, 0, 0], bfile = [0, 0, 0, 0, 0, 0, 0, 0];
+    const wmin = [8, 8, 8, 8, 8, 8, 8, 8], bmax = [-1, -1, -1, -1, -1, -1, -1, -1];
+    const wp = [], bp = [], rooks = [];
+    for (let i = 0; i < 64; i++) {
+      const p = sq[i];
+      if (!p) continue;
+      if (p === 1) { const r = i >> 3, f = i & 7; wfile[f]++; if (r < wmin[f]) wmin[f] = r; wp.push(i); s += 100 + r * 3 + (cen[i] >> 1); }
+      else if (p === -1) { const r = i >> 3, f = i & 7; bfile[f]++; if (r > bmax[f]) bmax[f] = r; bp.push(i); s -= 100 + (7 - r) * 3 + (cen[i] >> 1); }
+      else if (p > 0) {
+        if (p === 2) { s += 320 + cen[i]; npm += 320; }
+        else if (p === 3) { s += 330 + cen[i]; npm += 330; wbish++; }
+        else if (p === 4) { s += 500; npm += 500; rooks.push(i); }
+        else if (p === 5) { s += 900; npm += 900; wq = i; }
+      } else {
+        if (p === -2) { s -= 320 + cen[i]; npm += 320; }
+        else if (p === -3) { s -= 330 + cen[i]; npm += 330; bbish++; }
+        else if (p === -4) { s -= 500; npm += 500; rooks.push(i); }
+        else if (p === -5) { s -= 900; npm += 900; bq = i; }
+      }
+    }
+    const endgame = npm < this.end_thr * 2;
+    for (const i of wp) {
+      const r = i >> 3, f = i & 7;
+      if ((f === 0 || !wfile[f - 1]) && (f === 7 || !wfile[f + 1])) s -= 12;
+      if (bmax[f] <= r && (f === 0 || bmax[f - 1] <= r) && (f === 7 || bmax[f + 1] <= r)) s += endgame ? PASSED_END[r] : PASSED[r];
+    }
+    for (const i of bp) {
+      const r = i >> 3, f = i & 7;
+      if ((f === 0 || !bfile[f - 1]) && (f === 7 || !bfile[f + 1])) s += 12;
+      if (wmin[f] >= r && (f === 0 || wmin[f - 1] >= r) && (f === 7 || wmin[f + 1] >= r)) s -= endgame ? PASSED_END[7 - r] : PASSED[7 - r];
+    }
+    for (let f = 0; f < 8; f++) { if (wfile[f] > 1) s -= 14 * (wfile[f] - 1); if (bfile[f] > 1) s += 14 * (bfile[f] - 1); }
+    for (const i of rooks) {
+      const f = i & 7;
+      if (sq[i] > 0) { if (!wfile[f]) s += bfile[f] ? 8 : 16; if (i >> 3 === 6) s += 10; }
+      else { if (!bfile[f]) s -= wfile[f] ? 8 : 16; if (i >> 3 === 1) s -= 10; }
+    }
+    if (wbish >= 2) s += 30;
+    if (bbish >= 2) s -= 30;
+    const wk = this.kings[1], bk = this.kings[-1];
+    if (endgame) {
+      s += cen[wk] * 3 - cen[bk] * 3;
+      if (Math.abs(s) > 250) {
+        const win = s > 0 ? 1 : -1, wki = this.kings[win], lk = this.kings[-win];
+        const dist = Math.abs((wki >> 3) - (lk >> 3)) + Math.abs((wki & 7) - (lk & 7));
+        s += (-cen[lk] * 2 + (16 - dist) * 4) * win;
+      }
+      return s;
+    }
+    s += ((7 - (bk >> 3)) - (wk >> 3)) * 12;
+    const wu = (sq[1] === 2) + (sq[6] === 2) + (sq[2] === 3) + (sq[5] === 3);
+    const bu = (sq[57] === -2) + (sq[62] === -2) + (sq[58] === -3) + (sq[61] === -3);
+    s += 14 * (bu - wu);
+    if (wq >= 0 && wq !== 3 && wu >= 2) s -= 10 * wu;
+    if (bq >= 0 && bq !== 59 && bu >= 2) s += 10 * bu;
+    if (sq[11] === 1 && sq[19]) s -= 15;
+    if (sq[12] === 1 && sq[20]) s -= 15;
+    if (sq[51] === -1 && sq[43]) s += 15;
+    if (sq[52] === -1 && sq[44]) s += 15;
+    s += 12 * ((sq[27] === 1) + (sq[28] === 1) + (sq[35] === 1) + (sq[36] === 1) - (sq[27] === -1) - (sq[28] === -1) - (sq[35] === -1) - (sq[36] === -1));
+    const castle = this.castle;
+    if (wk === 1 || wk === 2 || wk === 6 || wk === 7) {
+      s += 28; const f = wk & 7;
+      for (let g = Math.max(0, f - 1); g <= Math.min(7, f + 1); g++) if (sq[8 + g] === 1 || sq[16 + g] === 1) s += 8;
+    } else if ((wk === 3 || wk === 4 || wk === 5) && !castle.includes("K") && !castle.includes("Q")) s -= 40;
+    if (bk === 57 || bk === 58 || bk === 62 || bk === 63) {
+      s -= 28; const f = bk & 7;
+      for (let g = Math.max(0, f - 1); g <= Math.min(7, f + 1); g++) if (sq[48 + g] === -1 || sq[40 + g] === -1) s -= 8;
+    } else if ((bk === 59 || bk === 60 || bk === 61) && !castle.includes("k") && !castle.includes("q")) s += 40;
     return s;
   }
   insufficient() {
@@ -563,11 +641,43 @@ function deepChoose(b, legal, depthMax, tlimit) {
   }
   return bestM;
 }
+const PASSED = [0, 5, 10, 18, 30, 50, 80, 0], PASSED_END = [0, 7, 15, 27, 45, 75, 120, 0];   // passed-pawn bonus by rank
+let BOOK_POS = null;
+function bookMoves(b) {          // opening-book continuations from this position (normal chess): Map "from-to" -> lines
+  if (b.military || b.army) return null;
+  if (!BOOK_POS) {
+    BOOK_POS = new Map();
+    const sqn = t => (Number(t[1]) - 1) * 8 + t.charCodeAt(0) - 97;
+    for (const line of OPENING_BOOK.split("\n")) {
+      const bb = new Board("normal");
+      for (const t of line.split(/\s+/).filter(Boolean)) {
+        const f = sqn(t.slice(0, 2)), to = sqn(t.slice(2, 4)), mv = bb.legal().find(m => m[0] === f && m[1] === to);
+        if (!mv) break;
+        const k = bb.key(); if (!BOOK_POS.has(k)) BOOK_POS.set(k, new Map());
+        const d = BOOK_POS.get(k), mk = f + "-" + to; d.set(mk, (d.get(mk) || 0) + 1);
+        bb.make(mv);
+      }
+    }
+  }
+  return BOOK_POS.get(b.key()) || null;
+}
+function bookChance(elo) {       // how often a bot plays a book move when it has one: always from 1300 up
+  const e = Number(Object.keys(LEVELS).reduce((a, k) => Math.abs(k - elo) < Math.abs(a - elo) ? k : a));
+  return e >= 1300 ? 1 : e >= 900 ? 0.8 : e >= 500 ? 0.5 : 0.25;
+}
 function chooseMove(b, elo, tlimit) {
   const [depthMax, noise, randP] = level(LEVELS, elo);
   let legal = b.legal();
   if (!legal.length) return null;
   if (legal.length === 1) return legal[0];
+  const book = bookMoves(b);
+  if (book && Math.random() < bookChance(elo)) {
+    let total = 0; for (const w of book.values()) total += w;
+    let x = Math.random() * total, pick = null;
+    for (const [mk, w] of book) { pick = mk; if ((x -= w) < 0) break; }
+    const mv = legal.find(m => m[0] + "-" + m[1] === pick);
+    if (mv) return mv;
+  }
   if (Math.random() < randP) return choice(legal);
   shuffle(legal);
   b.order(legal);
