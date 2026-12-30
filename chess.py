@@ -9019,7 +9019,7 @@ TRAIN = json.loads(r"""
    "goal": "win",
    "limit": 25,
    "fen": "8/4k3/8/4K3/4P3/8/8/8 b",
-   "about": "Black must give way. Get your king to d6, e6 or f6 in front of the pawn, then push.",
+   "about": "The defending king must give way. Get your king two squares in front of your pawn, then push it.",
    "side": "w"
   },
   {
@@ -9029,7 +9029,7 @@ TRAIN = json.loads(r"""
    "goal": "draw",
    "hold": 15,
    "fen": "8/4k3/8/4K3/4P3/8/8/8 w",
-   "about": "Keep the opposition: when White's king moves sideways, mirror it. Go straight back in front of the pawn.",
+   "about": "Keep the opposition: when the attacking king moves sideways, mirror it, and go straight back in front of the pawn.",
    "side": "b"
   },
   {
@@ -9049,7 +9049,7 @@ TRAIN = json.loads(r"""
    "goal": "win",
    "limit": 25,
    "fen": "1K6/1P2k3/8/8/8/8/2r5/3R4 w",
-   "about": "Put the rook on the 4th rank, walk the king out, and block the checks with the rook (the bridge).",
+   "about": "Put your rook on your 4th rank, walk the king out, and block the checks with the rook (the bridge).",
    "side": "w"
   },
   {
@@ -9059,7 +9059,7 @@ TRAIN = json.loads(r"""
    "goal": "draw",
    "hold": 20,
    "fen": "4k3/R7/1r6/4PK2/8/8/8/8 b",
-   "about": "Keep the rook on the 6th rank until the pawn advances, then check the king from behind.",
+   "about": "Keep your rook on your 3rd rank until the pawn advances, then check the king from behind.",
    "side": "b"
   }
  ]

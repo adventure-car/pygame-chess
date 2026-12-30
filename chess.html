@@ -19,7 +19,7 @@
 <script>
 // Self-update: this file checks GitHub for a newer chess.html each time it opens. A newer copy is kept in this
 // browser's storage and used from then on (the page reloads once to switch to it while you are on the menu).
-var PGC_VERSION = 12;
+var PGC_VERSION = 13;
 window.PGC_VERSION = PGC_VERSION;
 window.__pgcSkipApp = false;
 (function () {
@@ -4691,15 +4691,16 @@ const today = () => { const d = new Date(), p = n => String(n).padStart(2, "0");
 class Home {
   constructor() { this.menuLike = true; this.isGame = false; this.note = ""; this.loading = false; }
   rects() {
-    const big = [["bots", "Play bots"], ["online", "Play online"], ["puzzle", "Daily puzzle"], ["settings", "Settings"]];
+    const big = [["bots", "Play bots"], ["online", "Play online"], ["puzzle", "Daily puzzle"], ["train", "Train"], ["settings", "Settings"]];
     const small = [["saved", "Saved games"], ["history", "History"], ["analysis", "Analysis board"], ["fullscreen", "Fullscreen (F11)"]];
-    return big.map(([k, l], n) => [k, l, R(W / 2 - 200, 190 + n * 84, 400, 68)]).concat(small.map(([k, l], n) => [k, l, R(80 + n * 215, 560, 200, 48)]));
+    return big.map(([k, l], n) => [k, l, R(W / 2 - 200, 168 + n * 76, 400, 64)]).concat(small.map(([k, l], n) => [k, l, R(80 + n * 215, 560, 200, 48)]));
   }
   click(p) {
     for (const [k, , r] of this.rects()) if (inR(r, p)) {
       if (k === "bots") setScreen(new Menu());
       else if (k === "online") setScreen(app.lobby);
       else if (k === "puzzle") app.puzzles.open();
+      else if (k === "train") setScreen(app.train);
       else if (k === "settings") setScreen(new SettingsScreen());
       else if (k === "saved") setScreen(new SavedList());
       else if (k === "history") setScreen(new HistoryList());
@@ -4842,6 +4843,482 @@ class PuzzleList {                                    // Daily puzzle: today's p
     }
   }
 }
+// ---- Train: openings, traps and endgames, from either side (the same lessons as chess.py) ------------------------
+const TRAIN = {
+ "openings": [
+  {
+   "id": "italian",
+   "name": "Italian Game",
+   "about": "Develop fast, aim the bishop at f7, castle, then build the centre slowly with c3 and d3.",
+   "line": "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8"
+  },
+  {
+   "id": "ruy",
+   "name": "Ruy Lopez",
+   "about": "Pressure the knight that defends e5, castle early, and keep the bishop on the a2-g8 diagonal.",
+   "line": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8"
+  },
+  {
+   "id": "scotch",
+   "name": "Scotch Game",
+   "about": "Open the centre at once with d4 and fight for space; Black gets active pieces in return.",
+   "line": "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6 e4e5 d8e7 d1e2 f6d5 c2c4"
+  },
+  {
+   "id": "najdorf",
+   "name": "Sicilian Najdorf",
+   "about": "Black trades a wing pawn for White's centre pawn, then a6 keeps White's pieces off b5.",
+   "line": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1e3 e7e5 d4b3 c8e6"
+  },
+  {
+   "id": "dragon",
+   "name": "Sicilian Dragon",
+   "about": "Black fianchettoes the bishop on the long diagonal; White often castles long and attacks.",
+   "line": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7 f2f3 e8g8 d1d2 b8c6"
+  },
+  {
+   "id": "french",
+   "name": "French Advance",
+   "about": "White grabs space with e5; Black hits the pawn chain at its base with c5 and Qb6.",
+   "line": "e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6 a2a3 c5c4"
+  },
+  {
+   "id": "caro",
+   "name": "Caro-Kann Classical",
+   "about": "A solid defence: Black develops the light-squared bishop before playing e6.",
+   "line": "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7"
+  },
+  {
+   "id": "scandi",
+   "name": "Scandinavian",
+   "about": "Black hits e4 at once and brings the queen out early, then tucks it away on a5.",
+   "line": "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c8f5"
+  },
+  {
+   "id": "qgd",
+   "name": "Queen's Gambit Declined",
+   "about": "Black keeps the d5 point with e6 and develops calmly; White pins the f6 knight.",
+   "line": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 b8d7"
+  },
+  {
+   "id": "slav",
+   "name": "Slav Defence",
+   "about": "Black supports d5 with c6, takes on c4, and gets the bishop out to f5 before e6.",
+   "line": "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5 e2e3 e7e6 f1c4 f8b4"
+  },
+  {
+   "id": "london",
+   "name": "London System",
+   "about": "White sets up the same way against almost anything: Bf4, e3, c3, Nd2 and a solid centre.",
+   "line": "d2d4 d7d5 c1f4 g8f6 e2e3 c7c5 c2c3 b8c6 b1d2 e7e6 g1f3 f8d6 f4g3 e8g8 f1d3"
+  },
+  {
+   "id": "kid",
+   "name": "King's Indian",
+   "about": "Black lets White build a big centre, castles, then strikes back with e5.",
+   "line": "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5 e1g1 b8c6 d4d5 c6e7"
+  },
+  {
+   "id": "nimzo",
+   "name": "Nimzo-Indian",
+   "about": "Black pins the c3 knight to stop e4, ready to give the bishop for the knight.",
+   "line": "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5 e1g1"
+  },
+  {
+   "id": "english",
+   "name": "English Opening",
+   "about": "White controls d5 from the side with c4 and a fianchettoed bishop on g2.",
+   "line": "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5 f1g2 d5b6 e1g1 f8e7"
+  },
+  {
+   "id": "kga",
+   "name": "King's Gambit",
+   "about": "White gives a pawn to open the f-file and race ahead in development.",
+   "line": "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 h2h4 g5g4 f3e5 g8f6"
+  }
+ ],
+ "traps": [
+  {
+   "id": "scholar",
+   "name": "Scholar's Mate",
+   "trapper": "w",
+   "about": "Queen and bishop both hit f7.",
+   "setup": "e2e4 e7e5 f1c4 b8c6 d1h5",
+   "trap": "g8f6 h5f7",
+   "defense": "g7g6|d8e7",
+   "trap_note": "Nf6?? attacked the queen but left f7 to fall: Qxf7 is mate.",
+   "defense_note": "g6 (or Qe7) blocks the queen's attack on f7 - and White's queen will have to move again."
+  },
+  {
+   "id": "legal",
+   "name": "Legal's Mate",
+   "trapper": "w",
+   "about": "White gives up the queen for a mating net.",
+   "setup": "e2e4 e7e5 g1f3 d7d6 f1c4 c8g4 b1c3 g7g6 f3e5",
+   "trap": "g4d1 c4f7 e8e7 c3d5",
+   "defense": "d6e5",
+   "trap_note": "Bxd1?? grabbed the queen, but Bxf7+ and Nd5 mate.",
+   "defense_note": "dxe5 takes the knight instead: White wins back the bishop with Qxg4, but there is no mate."
+  },
+  {
+   "id": "petrov",
+   "name": "Petrov Copycat Trap",
+   "trapper": "w",
+   "about": "Copying White's knight grab loses the queen.",
+   "setup": "e2e4 e7e5 g1f3 g8f6 f3e5",
+   "trap": "f6e4 d1e2 e4f6 e5c6 d8e7 c6e7 f8e7",
+   "defense": "d7d6",
+   "trap_note": "After Nxe4 and Nf6??, Nc6+ is a discovered check that wins the queen.",
+   "defense_note": "d6 first kicks the knight; only then take on e4."
+  },
+  {
+   "id": "shilling",
+   "name": "Blackburne Shilling Gambit",
+   "trapper": "b",
+   "about": "Black leaves e5 hanging - it's bait.",
+   "setup": "e2e4 e7e5 g1f3 b8c6 f1c4 c6d4",
+   "trap": "f3e5 d8g5 e5f7 g5g2 h1f1 g2e4 c4e2 d4f3",
+   "defense": "f3d4|e1g1|c2c3",
+   "trap_note": "Nxe5?? walked into Qg5: Black wins the g-pawn, then mates with Nf3.",
+   "defense_note": "Nxd4 (or castling, or c3) ignores the bait: Black's gambit just loses time."
+  },
+  {
+   "id": "elephant",
+   "name": "Elephant Trap",
+   "trapper": "b",
+   "about": "The pinned knight on f6 is not really pinned.",
+   "setup": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 b8d7 c4d5 e6d5",
+   "trap": "c3d5 f6d5 g5d8 f8b4 d1d2 b4d2 e1d2 e8d8",
+   "defense": "e2e3|g1f3",
+   "trap_note": "Nxd5?? Nxd5! Bxd8 Bb4+ wins back the queen and Black ends a piece up.",
+   "defense_note": "Developing with e3 (or Nf3) keeps the pin and the extra pawn trick never works."
+  },
+  {
+   "id": "noah",
+   "name": "Noah's Ark Trap",
+   "trapper": "b",
+   "about": "White's Ruy Lopez bishop gets trapped by Black's queenside pawns.",
+   "setup": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 d7d6 d2d4 b7b5 a4b3 c6d4 f3d4 e5d4",
+   "trap": "d1d4 c7c5 d4d5 c8e6 d5c6 e6d7 c6d5 c5c4 b3c4 b5c4",
+   "defense": "b3d5|c2c3",
+   "trap_note": "Qxd4?? lets c5 and c4 trap the bishop on b3: White has to give it up for two pawns.",
+   "defense_note": "Bd5 (or c3) keeps the bishop out of the pawn net."
+  },
+  {
+   "id": "lasker",
+   "name": "Lasker Trap",
+   "trapper": "b",
+   "about": "In the Albin Countergambit the d4 pawn becomes a monster.",
+   "setup": "d2d4 d7d5 c2c4 e7e5 d4e5 d5d4",
+   "trap": "e2e3 f8b4 c1d2 d4e3 d2b4 e3f2 e1e2 f2g1n",
+   "defense": "g1f3",
+   "trap_note": "e3? and Bxb4?? let the pawn run to g1 and promote to a knight with check.",
+   "defense_note": "Nf3 develops and attacks d4 - the safe main line."
+  },
+  {
+   "id": "englund",
+   "name": "Englund Gambit Trap",
+   "trapper": "b",
+   "about": "Black's queen hunts White's queenside.",
+   "setup": "d2d4 e7e5 d4e5 b8c6 g1f3 d8e7",
+   "trap": "c1f4 e7b4 f4d2 b4b2 d2c3 f8b4 d1d2 b4c3 d2c3 b2c1",
+   "defense": "d1d5|b1c3|c1g5",
+   "trap_note": "Bf4? Qb4+ and Qxb2 - then Bc3?? Bb4! and Qc1 is mate.",
+   "defense_note": "Qd5, Nc3 or Bg5 keep b2 safe and White stays a pawn up."
+  },
+  {
+   "id": "kieninger",
+   "name": "Kieninger Trap",
+   "trapper": "b",
+   "about": "A Budapest Gambit trick on the e-file.",
+   "setup": "d2d4 g8f6 c2c4 e7e5 d4e5 f6g4 c1f4 b8c6 g1f3 f8b4 b1d2 d8e7 a2a3 g4e5",
+   "trap": "a3b4 e5d3",
+   "defense": "e2e3",
+   "trap_note": "axb4?? Nd3 is mate - the e2 pawn is pinned by the queen on e7.",
+   "defense_note": "e3 covers d3, and White is simply better."
+  }
+ ],
+ "endgames": [
+  {
+   "id": "kqk",
+   "name": "Queen checkmate",
+   "role": "attack",
+   "goal": "mate",
+   "limit": 15,
+   "fen": "8/8/8/4k3/8/8/8/4K2Q w",
+   "about": "Box the king in with the queen (a knight's move away), bring your king up, mate on the edge. Don't stalemate!",
+   "side": "w"
+  },
+  {
+   "id": "krk",
+   "name": "Rook checkmate",
+   "role": "attack",
+   "goal": "mate",
+   "limit": 30,
+   "fen": "8/8/8/4k3/8/8/8/R3K3 w",
+   "about": "Use the rook to cut the king off, shrink its box, and use your king to take the opposition.",
+   "side": "w"
+  },
+  {
+   "id": "opp_win",
+   "name": "Opposition: win it",
+   "role": "attack",
+   "goal": "win",
+   "limit": 25,
+   "fen": "8/4k3/8/4K3/4P3/8/8/8 b",
+   "about": "The defending king must give way. Get your king two squares in front of your pawn, then push it.",
+   "side": "w"
+  },
+  {
+   "id": "opp_hold",
+   "name": "Opposition: hold the draw",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 15,
+   "fen": "8/4k3/8/4K3/4P3/8/8/8 w",
+   "about": "Keep the opposition: when the attacking king moves sideways, mirror it, and go straight back in front of the pawn.",
+   "side": "b"
+  },
+  {
+   "id": "square",
+   "name": "Rule of the square",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 8,
+   "fen": "8/8/8/5k2/P7/8/8/7K b",
+   "about": "Step into the pawn's square (pawn to its promotion square) and you catch it in time.",
+   "side": "b"
+  },
+  {
+   "id": "lucena",
+   "name": "Lucena: build a bridge",
+   "role": "attack",
+   "goal": "win",
+   "limit": 25,
+   "fen": "1K6/1P2k3/8/8/8/8/2r5/3R4 w",
+   "about": "Put your rook on your 4th rank, walk the king out, and block the checks with the rook (the bridge).",
+   "side": "w"
+  },
+  {
+   "id": "philidor",
+   "name": "Philidor: third-rank defence",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 20,
+   "fen": "4k3/R7/1r6/4PK2/8/8/8/8 b",
+   "about": "Keep your rook on your 3rd rank until the pawn advances, then check the king from behind.",
+   "side": "b"
+  }
+ ]
+};
+const PROMO_FL = {q: 4, r: 6, b: 7, n: 8};
+function parseLine(line) {      // "e2e4 g7g6|d8e7 f2g1n" -> [[[from, to, promotion flag or null], alternatives...], ...]
+  return line.split(/\s+/).filter(Boolean).map(tok => tok.split("|").map(a =>
+    [(Number(a[1]) - 1) * 8 + a.charCodeAt(0) - 97, (Number(a[3]) - 1) * 8 + a.charCodeAt(2) - 97, a.length > 4 ? PROMO_FL[a[4]] : null]));
+}
+function boardFromFen(fen, mirror) {   // normal-chess board from a FEN's pieces and side to move; mirror swaps the colours
+  const [placement, turn] = fen.split(" "), kinds = {p: PAWN, n: KNIGHT, b: BISHOP, r: ROOK, q: QUEEN, k: KING};
+  const b = new E.Board("normal");
+  b.sq = new Array(64).fill(0); b.castle = ""; b.ep = -1; b.halfmove = 0; b.cd = {};
+  placement.split("/").forEach((row, k) => {
+    let c = 0; const r = 7 - k;
+    for (const ch of row) { if (/\d/.test(ch)) { c += Number(ch); continue; } b.sq[r * 8 + c] = kinds[ch.toLowerCase()] * (ch === ch.toUpperCase() ? 1 : -1); c++; }
+  });
+  b.turn = turn === "w" ? 1 : -1;
+  if (mirror) { const sq = new Array(64).fill(0); b.sq.forEach((p, i) => { sq[(7 - Math.floor(i / 8)) * 8 + i % 8] = -p; }); b.sq = sq; b.turn = -b.turn; }
+  b.kings = {1: b.sq.indexOf(KING), "-1": b.sq.indexOf(-KING)}; b.history = [b.key()];
+  return b;
+}
+const trainDone = () => (settings.train_done && typeof settings.train_done === "object") ? settings.train_done : {};
+function lessonModes(cat, les) {
+  if (cat === "traps") { const tr = les.trapper === "w" ? "White" : "Black", vi = tr === "White" ? "Black" : "White"; return [["set", "Set it (" + tr + ")"], ["avoid", "Avoid it (" + vi + ")"]]; }
+  return [["w", "As White"], ["b", "As Black"]];
+}
+const PIECE_VAL = [0, 100, 320, 330, 500, 900, 0];
+const materialOf = (b, color) => b.sq.reduce((s, p) => s + (p && (p > 0) === (color > 0) ? PIECE_VAL[Math.abs(p)] : 0), 0);
+
+class TrainGame extends Game2 {
+  constructor(cat, les, mode) {
+    const side = cat === "traps" ? (les.trapper === "w" ? 1 : -1) * (mode === "set" ? 1 : -1) : (mode === "w" ? 1 : -1);
+    super("normal", cat === "endgames" ? 2300 : 1300, side);
+    this.cat = cat; this.lesson = les; this.mode = mode; this.mirror = cat === "endgames" && les.side !== mode;
+    this.title = les.name; this.isReplay = true; this.noHistory = true; this.replyDelay = window.__pgcTrainDelay ?? 600;
+    this.reset();
+  }
+  key() { return this.cat + ":" + this.lesson.id + ":" + this.mode; }
+  reset() {
+    const les = this.lesson;
+    if (this.engine) this.engine.cancel();
+    this.thinking = false;
+    if (this.cat === "endgames") { this.board = boardFromFen(les.fen, this.mirror); this.kind = "end"; this.diff0 = materialOf(this.board, this.human) - materialOf(this.board, -this.human); this.script = []; }
+    else {
+      const b = new E.Board("normal"); b.history.push(b.key()); this.board = b; this.kind = "line";
+      this.script = parseLine(this.cat === "openings" ? les.line : les.setup + " " + (this.mode === "set" ? les.trap : les.defense));
+    }
+    this.startTurn = this.board.turn;
+    this.legal = this.board.legal(); this.moves = []; this.log = []; this.last = null; this.result = null; this.outcome = null; this.anim = null;
+    this.step = 0; this.wrong = 0; this.hintLevel = 0; this.hintArrow = null; this.marks = new Set(); this.arrows = [];
+    this.review = null; this.showReview = false;
+    this.replyAt = this.kind === "line" && this.board.turn !== this.human ? performance.now() + this.replyDelay : 0;
+    this.note = this.intro(); this.noteCol = MUTED; this.hint = "Retry to practise it again, or go back to Train";
+    this.cancel();
+  }
+  intro() {
+    const les = this.lesson;
+    if (this.cat === "openings") return "Play " + (this.human === 1 ? "White" : "Black") + "'s moves of the " + les.name + ".";
+    if (this.cat === "traps") return this.mode === "set" ? "Play the moves that set the trap, then punish the mistake." : "Your opponent is setting a trap. Find the safe move when it comes.";
+    return {mate: "Checkmate within " + les.limit + " moves.", win: "Win: promote the pawn or win decisive material within " + les.limit + " moves.", draw: "Hold the draw for " + les.hold + " moves."}[les.goal];
+  }
+  static matches(m, alt) { const [f, t, promo] = alt; if (m[0] !== f || m[1] !== t) return false; return promo !== null ? m[2] === promo : ![6, 7, 8].includes(m[2]); }
+  lineMove(alt) { const [f, t, promo] = alt, mv = this.legal.find(m => m[0] === f && m[1] === t); return mv && promo !== null ? [f, t, promo] : mv || null; }
+  myTurn() { return !this.replyAt && this.board.turn === this.human; }
+  play(m) {
+    if (this.kind === "line" && this.board.turn === this.human && !this.result && !this.script[this.step].some(a => TrainGame.matches(m, a))) {
+      this.wrong++; this.note = "Not this line's move - try again (Hint helps)"; this.noteCol = ERR; this.cancel(); return;
+    }
+    const mover = this.board.turn;
+    super.play(m);
+    if (this.kind === "line") {
+      this.result = null; this.step++; this.hintLevel = 0; this.hintArrow = null; this.marks = new Set();
+      if (mover === this.human) { this.note = "Correct!"; this.noteCol = ACCENT; }
+      if (this.step >= this.script.length) this.finishLine();
+      else if (this.board.turn !== this.human) this.replyAt = performance.now() + this.replyDelay;
+    } else if (this.kind === "end") { this.hintArrow = null; this.checkGoal(); }
+  }
+  finishLine() {
+    const les = this.lesson;
+    if (this.cat === "openings") { this.result = "Line complete!"; this.note = les.about; }
+    else if (this.mode === "set") { this.result = "Trap sprung!"; this.note = les.trap_note; }
+    else { this.result = "Trap avoided!"; this.note = les.defense_note; }
+    this.outcome = "ok"; this.noteCol = ACCENT; this.markDone();
+    this.hint = this.canPlayOn() ? "Play on against a bot, Retry, or go back to Train" : "Retry to practise it again, or go back to Train";
+  }
+  markDone() { const d = trainDone(); d[this.key()] = true; settings.train_done = d; saveSettings(); }
+  update() {
+    if (this.kind !== "line") { super.update(); return; }
+    if (!this.replyAt || performance.now() < this.replyAt || this.animating() || this.result) return;
+    this.replyAt = 0;
+    const mv = this.lineMove(this.script[this.step][0]);
+    if (!mv) { this.result = "This lesson's line doesn't fit the position"; this.outcome = "fail"; return; }
+    this.play(mv);
+  }
+  timeLimit() { return this.kind === "end" ? 1.0 : super.timeLimit(); }
+  playerMoves() { return this.moves.filter((_, k) => k % 2 === (this.startTurn === this.human ? 0 : 1)).length; }
+  checkGoal() {
+    const les = this.lesson, me = this.human, b = this.board, g = les.goal;
+    if (this.result) {
+      if (!this.legal.length && b.in_check()) return b.turn === -me ? this.success("Checkmate!") : this.fail("You were checkmated");
+      return g === "draw" ? this.success("Draw - you held it! (" + this.result + ")") : this.fail(this.result);
+    }
+    if (b.turn !== me) return;
+    const diff = materialOf(b, me) - materialOf(b, -me), n = this.playerMoves();
+    if (g === "win" && diff >= this.diff0 + 400) return this.success("You won it - decisive material!");
+    if (g === "draw" && diff <= this.diff0 - 400) return this.fail("The attacker broke through");
+    if ((g === "mate" || g === "win") && n >= les.limit) return this.fail("Out of moves (" + les.limit + ")");
+    if (g === "draw" && n >= les.hold) return this.success("You held for " + les.hold + " moves!");
+  }
+  success(msg) { this.result = msg; this.outcome = "ok"; this.note = "Well done!"; this.noteCol = ACCENT; this.markDone(); }
+  fail(msg) { this.result = msg; this.outcome = "fail"; this.note = "Not this time - press Retry and try again."; this.noteCol = ERR; }
+  giveHint() {
+    if (this.result || !this.myTurn()) return;
+    if (this.kind === "line") {
+      const alt = this.script[this.step][0];
+      if (++this.hintLevel === 1) { this.marks = new Set([alt[0]]); this.note = "Hint: move the highlighted piece (Hint again shows the move)"; }
+      else { this.hintArrow = [alt[0], alt[1]]; this.note = "The line plays the arrow's move"; }
+      this.noteCol = "rgb(200,190,120)";
+    } else if (this.kind === "end") {
+      const b = this.board, eng = this.hintEngine || (this.hintEngine = new Engine());
+      this.note = "Thinking..."; this.noteCol = MUTED;
+      eng.run({cmd: "bot", state: stateOf(b, "normal"), elo: 2300, tlimit: 0.6}, d => {
+        if (this.board !== b || !d.move) return;
+        this.hintArrow = d.move.slice(0, 2); this.note = "The engine suggests the arrow's move"; this.noteCol = "rgb(200,190,120)";
+      });
+    }
+  }
+  canPlayOn() { return this.kind === "line" && this.outcome === "ok" && (this.cat === "openings" || this.mode === "avoid"); }
+  playOn() { this.kind = "play"; this.result = null; this.outcome = null; this.note = "Playing on against a 1300 bot"; this.noteCol = MUTED; this.marks = new Set(); this.hintArrow = null; this.legal = this.board.legal(); this.hint = "Retry to practise it again, or go back to Train"; this.tick = performance.now(); }
+  extraArrows() { return this.hintArrow ? [this.hintArrow] : []; }
+  reviewButtons() { return []; }
+  buttons() {
+    const out = [["Menu", R(760, 650, 205, 40)], ["Retry", R(975, 650, 205, 40)], ["Hint", R(760, 700, 205, 40)], ["Flip board", R(975, 700, 205, 40)]];
+    if (this.canPlayOn()) out.push(["Play on", R(760, 600, 205, 40)]); else if (this.kind === "play" && !this.result) out.push(["Resign", R(760, 600, 205, 40)]);
+    return out;
+  }
+  back() { if (this.hintEngine) this.hintEngine.cancel(); setScreen(app.train); }
+  leave() { super.leave(); if (this.hintEngine) this.hintEngine.cancel(); }
+  press(label) {
+    if (label === "Menu") this.back();
+    else if (label === "Retry") this.reset();
+    else if (label === "Hint") this.giveHint();
+    else if (label === "Play on") this.playOn();
+    else if (label === "Flip board") this.flip = !this.flip;
+    else if (label === "Resign") this.resign();
+  }
+  subtitle() {
+    const col = this.human === 1 ? "White" : "Black";
+    if (this.cat === "openings") return "Opening - you play " + col;
+    if (this.cat === "traps") return (this.mode === "set" ? "Trap - you set it as " : "Trap - you avoid it as ") + col;
+    return "Endgame - " + (this.lesson.role === "attack" ? "attack" : "defend") + " as " + col;
+  }
+  sideText() { return ""; }
+  statusText() {
+    if (this.result) return this.result;
+    if (this.board.turn !== this.human) return this.kind === "line" ? "..." : "Engine thinking...";
+    if (this.kind === "end") { const n = this.playerMoves() + 1, g = this.lesson.goal; return g === "draw" ? "Your move  (" + n + " of " + this.lesson.hold + " to hold)" : "Your move  (" + n + " of " + this.lesson.limit + ")"; }
+    return "Your move";
+  }
+  drawLog(px, y) {
+    for (const l of wrap(this.note || "", 22, 420).slice(0, 3)) { text(l, 22, px, y, this.noteCol); y += 26; }
+    y += 8;
+    if (this.cat !== "openings") { for (const l of wrap(this.lesson.about, 19, 420).slice(0, 3)) { text(l, 19, px, y, MUTED); y += 23; } y += 8; }
+    this.drawMoves(px, y, 590);
+  }
+}
+
+class TrainScreen {
+  constructor() { this.menuLike = true; this.isGame = false; this.tab = "openings"; this.page = 0; }
+  tabRects() { return [["openings", "Openings"], ["traps", "Traps"], ["endgames", "Endgames"]].map(([k, l], n) => [k, l, R(80 + n * 290, 96, 260, 46)]); }
+  items() { return TRAIN[this.tab]; }
+  pages() { return Math.max(1, Math.ceil(this.items().length / 8)); }
+  rows() {
+    return this.items().slice(this.page * 8, this.page * 8 + 8).map((les, n) => {
+      const r = R(80, 168 + n * 62, 840, 54);
+      return [les, r, lessonModes(this.tab, les).map(([mode, label], k) => [mode, label, R(r.x + r.w - 2 * 158 + k * 158, r.y + 7, 150, r.h - 14)])];
+    });
+  }
+  back() { setScreen(new Home()); }
+  click(p) {
+    if (inR(R(80, 680, 200, 50), p)) return this.back();
+    for (const [k, , r] of this.tabRects()) if (inR(r, p)) { this.tab = k; this.page = 0; return; }
+    if (inR(R(600, 680, 150, 50), p)) { if (this.page > 0) this.page--; return; }
+    if (inR(R(770, 680, 150, 50), p)) { if (this.page < this.pages() - 1) this.page++; return; }
+    for (const [les, , btns] of this.rows()) for (const [mode, , br] of btns) if (inR(br, p)) { setScreen(new TrainGame(this.tab, les, mode)); return; }
+  }
+  wheel(dy) { this.page = Math.max(0, Math.min(this.pages() - 1, this.page - dy)); }
+  key(e) { if (e.key === "Escape") { this.back(); return true; } return false; }
+  describe(les) {
+    if (this.tab !== "endgames") return les.about;
+    const g = {mate: "checkmate in " + les.limit, win: "win in " + les.limit, draw: "hold " + les.hold + " moves"}[les.goal];
+    return (les.role === "attack" ? "Attack - " : "Defend - ") + g + ".  " + les.about;
+  }
+  draw() {
+    text("TRAIN", 64, W / 2, 46, TEXT, {center: true});
+    for (const [k, l, r] of this.tabRects()) button(r, l, k === this.tab);
+    const done = trainDone();
+    for (const [les, r, btns] of this.rows()) {
+      rrect(r, "rgb(46,43,40)", 8);
+      text(les.name, 24, r.x + 14, r.y + 6);
+      const lines = wrap(this.describe(les), 17, 490);
+      if (lines.length) text(lines[0] + (lines.length > 1 ? " ..." : ""), 17, r.x + 14, r.y + 33, MUTED);
+      for (const [mode, label, br] of btns) button(br, label, !!done[this.tab + ":" + les.id + ":" + mode]);     // finished ones are highlighted
+    }
+    let n = 0; for (const les of this.items()) for (const [mode] of lessonModes(this.tab, les)) if (done[this.tab + ":" + les.id + ":" + mode]) n++;
+    text(n + " of " + 2 * this.items().length + " done", 20, 920, 150, MUTED, {right: true});
+    button(R(80, 680, 200, 50), "Back");
+    if (this.pages() > 1) { button(R(600, 680, 150, 50), "Previous", false, this.page > 0); button(R(770, 680, 150, 50), "More", false, this.page < this.pages() - 1); text("page " + (this.page + 1) + " of " + this.pages(), 20, 580, 696, MUTED, {right: true}); }
+  }
+}
+
 class Puzzle extends Game2 {
   constructor(p) {
     super("normal", E.ELOS[0], p.turn);
@@ -4911,7 +5388,7 @@ class Puzzle extends Game2 {
   draw() { super.draw(); if (this.result && !this.anim) overlay(this.result, "Retry to solve it again, or go back to the menu"); }
 }
 
-app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder(); app.puzzles = new PuzzleList();
+app.lobby = new Lobby(); app.inbox = new Inbox(); app.tview = new TView(); app.finder = new MatchFinder(); app.puzzles = new PuzzleList(); app.train = new TrainScreen();
 applyTheme();
 function netTick() {
   if (useServer() && Online.state === "on") Srv.status(app.inbox.busy() ? "playing" : app.finder.state === "searching" ? "searching" : "idle");
@@ -4971,7 +5448,7 @@ function frame() {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__pgc = {E, Home, PuzzleList, SettingsScreen, Puzzle, Srv, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
+window.__pgc = {E, Home, PuzzleList, TrainGame, TrainScreen, TRAIN, SettingsScreen, Puzzle, Srv, toast, app, historyList, ratingOf, HistoryList, collections, MatchFinder, Online, NetGame2, NetGame4, TDirector, dial, get screen() { return screen; }, setScreen, Menu, Game2, Game4, Replay2, Replay4, Analysis, SavedList, savedGames, saveRecord, settings, menuState, prompt};
 if (window.__pgcUpdateNote) toast(window.__pgcUpdateNote, 5);
 })();
 
