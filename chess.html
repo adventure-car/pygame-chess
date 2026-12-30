@@ -757,49 +757,7 @@ class Board4 {
   inb(r, c) { return r >= 0 && r < this.N && c >= 0 && c < this.N && this.ok[r * this.N + c]; }
   pseudo(p) {
     const hs = this.foes(p), sq = this.sq, N = this.N, out = [];
-    for (let i = 0; i < N * N; i++) {
-      const x0 = sq[i];
-      if (!x0 || own(x0) !== p) continue;
-      const k = kind(x0), r = floorDiv(i, N), c = i % N;
-      if (k === PAWN) {
-        const [dr, dc] = FDIRS[p];
-        let nr = r + dr, nc = c + dc;
-        if (this.army && this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, 5]); }
-        if (this.inb(nr, nc) && !sq[nr * N + nc]) {
-          out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]);
-          if (this.dbl && this.on_start(p, r, c)) { const r2 = nr + dr, c2 = nc + dc; if (this.ok[r2 * N + c2] && !sq[r2 * N + c2]) out.push([i, r2 * N + c2, 0]); }
-        }
-        const perps = dr ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
-        for (const [pr, pc] of perps) {
-          nr = r + dr + pr; nc = c + dc + pc;
-          if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]); }
-        }
-      } else if (k === KNIGHT || k === KING) {
-        for (const [dr, dc] of (k === KNIGHT ? KN_D : KG_D)) {
-          const nr = r + dr, nc = c + dc;
-          if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (!x || (hs[own(x)] && kind(x) !== KING)) out.push([i, nr * N + nc, 0]); }
-        }
-        if (k === KING && this.cr[p] && i === this.king_home[p]) this._castles(i, p, out);
-        else if (k === KNIGHT && this.army) this._heli(i, p, out);
-      } else {
-        const dirs = k === ROOK ? ORTH : k === BISHOP ? DIAG : KG_D;
-        for (const [dr, dc] of dirs) {
-          let nr = r + dr, nc = c + dc, rolled = false;
-          while (this.inb(nr, nc)) {
-            const x = sq[nr * N + nc];
-            if (!x) out.push([i, nr * N + nc, rolled ? 9 : 0]);
-            else {
-              if (hs[own(x)] && kind(x) !== KING) {
-                out.push([i, nr * N + nc, rolled ? 9 : 0]);
-                if (this.army && k === ROOK) { rolled = true; nr += dr; nc += dc; continue; }
-              }
-              break;
-            }
-            nr += dr; nc += dc;
-          }
-        }
-      }
-    }
+    for (let i = 0; i < N * N; i++) { const x0 = sq[i]; if (x0 && own(x0) === p) this._pieceMoves(i, kind(x0), p, hs, out); }
     if (this.army) {
       let targets = null;
       for (let i = 0; i < N * N; i++) {
@@ -811,6 +769,48 @@ class Board4 {
       }
     }
     return out;
+  }
+  pseudoFrom(i, p) { const out = []; this._pieceMoves(i, kind(this.sq[i]), p, this.foes(p), out); return out; }   // one piece, no artillery
+  _pieceMoves(i, k, p, hs, out) {
+    const sq = this.sq, N = this.N, r = floorDiv(i, N), c = i % N;
+    if (k === PAWN) {
+      const [dr, dc] = FDIRS[p];
+      let nr = r + dr, nc = c + dc;
+      if (this.army && this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, 5]); }
+      if (this.inb(nr, nc) && !sq[nr * N + nc]) {
+        out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]);
+        if (this.dbl && this.on_start(p, r, c)) { const r2 = nr + dr, c2 = nc + dc; if (this.ok[r2 * N + c2] && !sq[r2 * N + c2]) out.push([i, r2 * N + c2, 0]); }
+      }
+      const perps = dr ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+      for (const [pr, pc] of perps) {
+        nr = r + dr + pr; nc = c + dc + pc;
+        if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (x && hs[own(x)] && kind(x) !== KING) out.push([i, nr * N + nc, this.is_promo(p, nr, nc) ? 1 : 0]); }
+      }
+    } else if (k === KNIGHT || k === KING) {
+      for (const [dr, dc] of (k === KNIGHT ? KN_D : KG_D)) {
+        const nr = r + dr, nc = c + dc;
+        if (this.inb(nr, nc)) { const x = sq[nr * N + nc]; if (!x || (hs[own(x)] && kind(x) !== KING)) out.push([i, nr * N + nc, 0]); }
+      }
+      if (k === KING && this.cr[p] && i === this.king_home[p]) this._castles(i, p, out);
+      else if (k === KNIGHT && this.army) this._heli(i, p, out);
+    } else {
+      const dirs = k === ROOK ? ORTH : k === BISHOP ? DIAG : KG_D;
+      for (const [dr, dc] of dirs) {
+        let nr = r + dr, nc = c + dc, rolled = false;
+        while (this.inb(nr, nc)) {
+          const x = sq[nr * N + nc];
+          if (!x) out.push([i, nr * N + nc, rolled ? 9 : 0]);
+          else {
+            if (hs[own(x)] && kind(x) !== KING) {
+              out.push([i, nr * N + nc, rolled ? 9 : 0]);
+              if (this.army && k === ROOK) { rolled = true; nr += dr; nc += dc; continue; }
+            }
+            break;
+          }
+          nr += dr; nc += dc;
+        }
+      }
+    }
   }
   _heli(i, p, out) {
     const hs = this.foes(p), sq = this.sq, N = this.N, r = floorDiv(i, N), c = i % N;
@@ -940,10 +940,62 @@ class Board4 {
   in_check(p) { return this.attacked(this.kings[p], p); }
 }
 
+const ATT_V = {1: 1, 2: 3, 3: 3.2, 4: 5, 5: 9, 6: 30};     // attacker values (a king recaptures last)
+// Value of the cheapest piece of the players in `side` (4 booleans) that attacks square s, or null.  Army units count
+// as their chess shapes plus soldiers shooting ahead; artillery (it can hit anything) is left out on purpose.
+function leastAttacker(b, s, side) {
+  const sq = b.sq, N = b.N, r = floorDiv(s, N), c = s % N;
+  let best = null;
+  for (let q = 0; q < 4; q++) {
+    if (!side[q]) continue;
+    const [dr, dc] = FDIRS[q], [pr, pc] = dr ? [0, 1] : [1, 0];
+    for (const sg of [-1, 1]) {
+      const rr = r - dr - sg * pr, cc = c - dc - sg * pc;
+      if (rr >= 0 && rr < N && cc >= 0 && cc < N) { const x = sq[rr * N + cc]; if (x && own(x) === q && kind(x) === PAWN) return 1; }
+    }
+    if (b.army) {
+      const rr = r - dr, cc = c - dc;
+      if (rr >= 0 && rr < N && cc >= 0 && cc < N) { const x = sq[rr * N + cc]; if (x && own(x) === q && kind(x) === PAWN) return 1; }
+    }
+  }
+  for (const [dirs, kd] of [[KN_D, KNIGHT], [KG_D, KING]]) for (const [dr, dc] of dirs) {
+    const nr = r + dr, nc = c + dc;
+    if (nr >= 0 && nr < N && nc >= 0 && nc < N) {
+      const x = sq[nr * N + nc];
+      if (x && kind(x) === kd && side[own(x)]) { if (kd === KNIGHT) return 3; best = ATT_V[KING]; }
+    }
+  }
+  for (const [dirs, kd] of [[DIAG, BISHOP], [ORTH, ROOK]]) for (const [dr, dc] of dirs) {
+    let nr = r + dr, nc = c + dc;
+    while (nr >= 0 && nr < N && nc >= 0 && nc < N) {
+      const x = sq[nr * N + nc];
+      if (x) { if (side[own(x)] && (kind(x) === kd || kind(x) === QUEEN)) { const v = ATT_V[kind(x)]; if (best === null || v < best) best = v; } break; }
+      nr += dr; nc += dc;
+    }
+  }
+  return best;
+}
+function bot4Risk(b, s, k, foes, friends) {      // what the piece on s probably loses to the next capture
+  const att = leastAttacker(b, s, foes);
+  if (att === null) return 0;
+  const v = SAFE_V[k];
+  return leastAttacker(b, s, friends) === null ? v : Math.max(0, v - att);
+}
+function bot4Home(b, p, i) {
+  const r = floorDiv(i, b.N), c = i % b.N, e = b.N - 1;
+  return [r === 0, c === 0, r === e, c === e][p] || (b.layout === "military" && [r === 1, c === 1, r === e - 1, c === e - 1][p]);
+}
+// 4-player bots: every move is scored by what it wins, what the next captures would cost (the moved piece and anything
+// left hanging, counting defenders), the threats it makes, checks and mates, and opening sense.  Same as chess.py.
 function bot4Move(b, p, elo, legal) {
   const [noise, randP] = level(LEVELS4, elo);
   if (Math.random() < randP) return choice(legal);
-  const attackedFrom = {};
+  const al = b.alive;
+  const foes = [0, 1, 2, 3].map(q => q !== p && al[q] && b.hostile[p][q]);
+  const friends = [0, 1, 2, 3].map(q => q === p || (al[q] && !b.hostile[p][q]));
+  const mine = []; b.sq.forEach((x, i) => { if (x && own(x) === p && kind(x) !== KING) mine.push(i); });
+  const undeveloped = mine.filter(i => (kind(b.sq[i]) === KNIGHT || kind(b.sq[i]) === BISHOP) && bot4Home(b, p, i)).length;
+  const canCastle = !!b.cr[p] && b.kings[p] === b.king_home[p], sharp = elo >= 1100;
   let best = null, bestS = -1e9;
   const mid = (b.N - 1) / 2;
   for (const m of legal) {
@@ -960,17 +1012,39 @@ function bot4Move(b, p, elo, legal) {
       }
     }
     const dest = fl === 5 ? f : t;
-    if (!(f in attackedFrom)) attackedFrom[f] = b.attacked(f, p);
     const u = b.make(m, p);
-    let s = gain - loss + (fl === 1 ? 8 : 0) + ((fl === 2 || fl === 3) ? 0.4 : 0);
-    if (b.attacked(dest, p)) s -= SAFE_V[k] * (!gain ? 0.9 : 0.6);
-    if (attackedFrom[f]) s += SAFE_V[k] * 0.5;
+    const moved = b.sq[dest] ? kind(b.sq[dest]) : k;
+    let s = gain - loss + (fl === 1 ? 8 : 0);
+    const risks = [];
+    for (const i of mine) { const at = i !== f ? i : dest; if (b.sq[at]) risks.push(bot4Risk(b, at, kind(b.sq[at]), foes, friends)); }
+    risks.sort((x, y) => y - x);
+    if (risks.length) s -= risks[0] * 0.9 + (risks.length > 1 ? risks[1] * 0.3 : 0);
+    if (sharp && fl !== 5 && moved !== KING) {
+      const hits = [];
+      for (const x2 of b.pseudoFrom(dest, p)) {
+        const y = b.sq[x2[1]];
+        if (y && foes[own(y)] && kind(y) !== KING) {
+          const yo = own(y), def = [0, 1, 2, 3].map(q => q === yo || (al[q] && !b.hostile[yo][q]));
+          const g2 = leastAttacker(b, x2[1], def) === null ? SAFE_V[kind(y)] : SAFE_V[kind(y)] - SAFE_V[moved];
+          if (g2 > 0) hits.push(g2);
+        }
+      }
+      hits.sort((x, y) => y - x);
+      if (hits.length) s += hits[0] * 0.15 + (hits.length > 1 ? hits[1] * 0.35 : 0);
+    }
     if (elo >= 900) for (let q = 0; q < 4; q++) {
       if (q !== p && b.alive[q] && b.hostile[p][q] && b.attacked(b.kings[q], q)) { s += 1.2; if (elo >= 1100 && !b.legal(q).length) s += 20; }
     }
     b.unmake(u);
     const r = floorDiv(t, b.N), c = t % b.N;
     if ((k === KNIGHT || k === BISHOP || k === PAWN) && fl !== 5) s += (mid - Math.abs(r - mid) + mid - Math.abs(c - mid)) * 0.04;
+    if (elo >= 500) {
+      if (fl === 2 || fl === 3) s += 0.8;
+      else if (k === KING && canCastle) s -= 0.7;
+      else if ((k === KNIGHT || k === BISHOP) && bot4Home(b, p, f) && !bot4Home(b, p, t)) s += 0.35;
+      else if (k === QUEEN && gain === 0 && undeveloped >= 2) s -= 0.4;
+      else if (k === ROOK && gain === 0 && canCastle) s -= 0.2;
+    }
     if (k === QUEEN && gain === 0) s -= 0.3;
     s += gauss(noise);
     if (s > bestS) { best = m; bestS = s; }

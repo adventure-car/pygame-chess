@@ -1053,66 +1053,13 @@ class Board4:
 
     def pseudo(self, p):
         hs = self.foes(p)
-        sq, ok, N = self.sq, self.ok, self.N
+        sq, N = self.sq, self.N
         out = []
         ap = out.append
         for i in range(N * N):
             pc = sq[i]
-            if pc is None or pc[0] != p:
-                continue
-            k = pc[1]
-            r, c = divmod(i, N)
-            if k == PAWN:
-                dr, dc = FDIRS[p]
-                nr, nc = r + dr, c + dc
-                if self.army and 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:      # soldier shot
-                    x = sq[nr * N + nc]
-                    if x is not None and hs[x[0]] and x[1] != KING:
-                        ap((i, nr * N + nc, 5))
-                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc] and sq[nr * N + nc] is None:
-                    ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
-                    if self.dbl and self.on_start(p, r, c):
-                        r2, c2 = nr + dr, nc + dc
-                        if ok[r2 * N + c2] and sq[r2 * N + c2] is None:
-                            ap((i, r2 * N + c2, 0))
-                perps = ((0, -1), (0, 1)) if dr else ((-1, 0), (1, 0))
-                for pr_, pc_ in perps:
-                    nr, nc = r + dr + pr_, c + dc + pc_
-                    if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is not None and hs[x[0]] and x[1] != KING:
-                            ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
-            elif k == KNIGHT or k == KING:
-                for dr, dc in (KN_D if k == KNIGHT else KG_D):
-                    nr, nc = r + dr, c + dc
-                    if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is None or (hs[x[0]] and x[1] != KING):
-                            ap((i, nr * N + nc, 0))
-                if k == KING and self.cr[p] and i == self.king_home[p]:
-                    self._castles(i, p, ap)
-                elif k == KNIGHT and self.army:
-                    self._heli(i, p, ap)
-            else:
-                dirs = ORTH if k == ROOK else DIAG if k == BISHOP else KG_D
-                for dr, dc in dirs:
-                    nr, nc = r + dr, c + dc
-                    rolled = False
-                    while 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is None:
-                            ap((i, nr * N + nc, 9 if rolled else 0))
-                        else:
-                            if hs[x[0]] and x[1] != KING:
-                                ap((i, nr * N + nc, 9 if rolled else 0))
-                                if self.army and k == ROOK:                  # tank keeps rolling
-                                    rolled = True
-                                    nr += dr
-                                    nc += dc
-                                    continue
-                            break
-                        nr += dr
-                        nc += dc
+            if pc is not None and pc[0] == p:
+                self._piece_moves(i, pc[1], p, hs, ap)
         if self.army:                                           # artillery: hit any non-own non-king piece
             targets = None
             for i in range(N * N):
@@ -1123,6 +1070,67 @@ class Board4:
                     for t in targets:
                         ap((i, t, 5))
         return out
+
+    def pseudo_from(self, i, p):
+        """Moves of the one piece on square i (no artillery shots)."""
+        out = []
+        self._piece_moves(i, self.sq[i][1], p, self.foes(p), out.append)
+        return out
+
+    def _piece_moves(self, i, k, p, hs, ap):
+        sq, ok, N = self.sq, self.ok, self.N
+        r, c = divmod(i, N)
+        if k == PAWN:
+            dr, dc = FDIRS[p]
+            nr, nc = r + dr, c + dc
+            if self.army and 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:      # soldier shot
+                x = sq[nr * N + nc]
+                if x is not None and hs[x[0]] and x[1] != KING:
+                    ap((i, nr * N + nc, 5))
+            if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc] and sq[nr * N + nc] is None:
+                ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
+                if self.dbl and self.on_start(p, r, c):
+                    r2, c2 = nr + dr, nc + dc
+                    if ok[r2 * N + c2] and sq[r2 * N + c2] is None:
+                        ap((i, r2 * N + c2, 0))
+            perps = ((0, -1), (0, 1)) if dr else ((-1, 0), (1, 0))
+            for pr_, pc_ in perps:
+                nr, nc = r + dr + pr_, c + dc + pc_
+                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is not None and hs[x[0]] and x[1] != KING:
+                        ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
+        elif k == KNIGHT or k == KING:
+            for dr, dc in (KN_D if k == KNIGHT else KG_D):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is None or (hs[x[0]] and x[1] != KING):
+                        ap((i, nr * N + nc, 0))
+            if k == KING and self.cr[p] and i == self.king_home[p]:
+                self._castles(i, p, ap)
+            elif k == KNIGHT and self.army:
+                self._heli(i, p, ap)
+        else:
+            dirs = ORTH if k == ROOK else DIAG if k == BISHOP else KG_D
+            for dr, dc in dirs:
+                nr, nc = r + dr, c + dc
+                rolled = False
+                while 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is None:
+                        ap((i, nr * N + nc, 9 if rolled else 0))
+                    else:
+                        if hs[x[0]] and x[1] != KING:
+                            ap((i, nr * N + nc, 9 if rolled else 0))
+                            if self.army and k == ROOK:                  # tank keeps rolling
+                                rolled = True
+                                nr += dr
+                                nc += dc
+                                continue
+                        break
+                    nr += dr
+                    nc += dc
 
     def _heli(self, i, p, ap):
         hs = self.foes(p)
@@ -1325,11 +1333,90 @@ class Board4:
         return self.attacked(self.kings[p], p)
 
 
+ATT_V = {PAWN: 1, KNIGHT: 3, BISHOP: 3.2, ROOK: 5, QUEEN: 9, KING: 30}     # attacker values (a king recaptures last)
+
+
+def least_attacker(b, s, side):
+    """Value of the cheapest piece of the players in `side` (4 booleans) that attacks square s, or None.
+    Army units are treated as their chess shapes, plus soldiers shooting ahead.  Artillery (which can hit any
+    piece) is left out: that threat is always there, so it says nothing about which move is safer."""
+    sq, N = b.sq, b.N
+    r, c = divmod(s, N)
+    best = None
+    for q in range(4):
+        if not side[q]:
+            continue
+        dr, dc = FDIRS[q]
+        pr_, pc_ = (0, 1) if dr else (1, 0)
+        for sg in (-1, 1):
+            rr, cc = r - dr - sg * pr_, c - dc - sg * pc_
+            if 0 <= rr < N and 0 <= cc < N:
+                x = sq[rr * N + cc]
+                if x is not None and x[0] == q and x[1] == PAWN:
+                    return 1
+        if b.army:                                         # a soldier shoots the square in front of it
+            rr, cc = r - dr, c - dc
+            if 0 <= rr < N and 0 <= cc < N:
+                x = sq[rr * N + cc]
+                if x is not None and x[0] == q and x[1] == PAWN:
+                    return 1
+    for dirs, kind in ((KN_D, KNIGHT), (KG_D, KING)):
+        for dr, dc in dirs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < N and 0 <= nc < N:
+                x = sq[nr * N + nc]
+                if x is not None and x[1] == kind and side[x[0]]:
+                    if kind == KNIGHT:
+                        return 3
+                    best = ATT_V[KING]
+    for dirs, kind in ((DIAG, BISHOP), (ORTH, ROOK)):
+        for dr, dc in dirs:
+            nr, nc = r + dr, c + dc
+            while 0 <= nr < N and 0 <= nc < N:
+                x = sq[nr * N + nc]
+                if x is not None:
+                    if side[x[0]] and (x[1] == kind or x[1] == QUEEN):
+                        v = ATT_V[x[1]]
+                        if best is None or v < best:
+                            best = v
+                    break
+                nr += dr
+                nc += dc
+    return best
+
+
+def bot4_risk(b, s, kind, foes, friends):
+    """What the piece on s probably loses to the next capture: all of it if it hangs, the difference if a cheaper
+    piece can take it and we recapture."""
+    att = least_attacker(b, s, foes)
+    if att is None:
+        return 0.0
+    v = SAFE_V[kind]
+    if least_attacker(b, s, friends) is None:
+        return v
+    return max(0.0, v - att)
+
+
+def bot4_home(b, p, i):
+    r, c = divmod(i, b.N)
+    e = b.N - 1
+    return (r == 0, c == 0, r == e, c == e)[p] or (b.layout == "military" and (r == 1, c == 1, r == e - 1, c == e - 1)[p])
+
+
 def bot4_move(b, p, elo, legal):
+    """4-player bots: every move is scored by what it wins, what the next captures would cost us (the moved piece
+    and anything left hanging, counting defenders), the threats it makes, checks and mates, and opening sense
+    (develop the knights and bishops, castle, keep the king and queen home early)."""
     noise, rand_p = level(LEVELS4, elo)
     if random.random() < rand_p:
         return random.choice(legal)
-    attacked_from = {}
+    al = b.alive
+    foes = [q != p and al[q] and b.hostile[p][q] for q in range(4)]
+    friends = [q == p or (al[q] and not b.hostile[p][q]) for q in range(4)]
+    mine = [i for i, x in enumerate(b.sq) if x is not None and x[0] == p and x[1] != KING]
+    undeveloped = sum(1 for i in mine if b.sq[i][1] in (KNIGHT, BISHOP) and bot4_home(b, p, i))
+    can_castle = bool(b.cr[p]) and b.kings[p] == b.king_home[p]
+    sharp = elo >= 1100
     best, best_s = None, -1e9
     mid = (b.N - 1) / 2
     for m in legal:
@@ -1353,14 +1440,27 @@ def bot4_move(b, p, elo, legal):
                 elif b.alive[x[0]]:
                     gain += POINTS[x[1]]
         dest = f if fl == 5 else t
-        if f not in attacked_from:
-            attacked_from[f] = b.attacked(f, p)
         u = b.make(m, p)
-        s = gain - loss + (8 if fl == 1 else 0) + (0.4 if fl in (2, 3) else 0)
-        if b.attacked(dest, p):
-            s -= SAFE_V[kind] * (0.9 if not gain else 0.6)
-        if attacked_from[f]:
-            s += SAFE_V[kind] * 0.5
+        moved = b.sq[dest][1] if b.sq[dest] is not None else kind
+        s = gain - loss + (8 if fl == 1 else 0)
+        # what the next captures cost: the biggest loss counts fully, a second one partly (others may take it too)
+        risks = sorted((bot4_risk(b, i if i != f else dest, b.sq[i if i != f else dest][1], foes, friends)
+                        for i in mine if b.sq[i if i != f else dest] is not None), reverse=True)
+        if risks:
+            s -= risks[0] * 0.9 + (risks[1] * 0.3 if len(risks) > 1 else 0)
+        if sharp and fl != 5 and moved != KING:          # threats: enemy pieces the moved piece now hits
+            hits = []
+            for x2 in b.pseudo_from(dest, p):
+                y = b.sq[x2[1]]
+                if y is not None and foes[y[0]] and y[1] != KING:
+                    gain2 = SAFE_V[y[1]] if least_attacker(b, x2[1], [q == y[0] or (al[q] and not b.hostile[y[0]][q])
+                                                                        for q in range(4)]) is None \
+                        else SAFE_V[y[1]] - SAFE_V[moved]
+                    if gain2 > 0:
+                        hits.append(gain2)
+            hits.sort(reverse=True)
+            if hits:
+                s += hits[0] * 0.15 + (hits[1] * 0.35 if len(hits) > 1 else 0)          # a fork is hard to escape
         if elo >= 900:
             for q in range(4):
                 if q != p and b.alive[q] and b.hostile[p][q] and b.attacked(b.kings[q], q):
@@ -1371,6 +1471,17 @@ def bot4_move(b, p, elo, legal):
         r, c = divmod(t, b.N)
         if kind in (KNIGHT, BISHOP, PAWN) and fl != 5:
             s += (mid - abs(r - mid) + mid - abs(c - mid)) * 0.04
+        if elo >= 500:                                     # opening sense
+            if fl in (2, 3):
+                s += 0.8
+            elif kind == KING and can_castle:
+                s -= 0.7
+            elif kind in (KNIGHT, BISHOP) and bot4_home(b, p, f) and not bot4_home(b, p, t):
+                s += 0.35
+            elif kind == QUEEN and gain == 0 and undeveloped >= 2:
+                s -= 0.4
+            elif kind == ROOK and gain == 0 and can_castle:
+                s -= 0.2
         if kind == QUEEN and gain == 0:
             s -= 0.3
         s += random.gauss(0, noise)
