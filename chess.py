@@ -1053,66 +1053,13 @@ class Board4:
 
     def pseudo(self, p):
         hs = self.foes(p)
-        sq, ok, N = self.sq, self.ok, self.N
+        sq, N = self.sq, self.N
         out = []
         ap = out.append
         for i in range(N * N):
             pc = sq[i]
-            if pc is None or pc[0] != p:
-                continue
-            k = pc[1]
-            r, c = divmod(i, N)
-            if k == PAWN:
-                dr, dc = FDIRS[p]
-                nr, nc = r + dr, c + dc
-                if self.army and 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:      # soldier shot
-                    x = sq[nr * N + nc]
-                    if x is not None and hs[x[0]] and x[1] != KING:
-                        ap((i, nr * N + nc, 5))
-                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc] and sq[nr * N + nc] is None:
-                    ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
-                    if self.dbl and self.on_start(p, r, c):
-                        r2, c2 = nr + dr, nc + dc
-                        if ok[r2 * N + c2] and sq[r2 * N + c2] is None:
-                            ap((i, r2 * N + c2, 0))
-                perps = ((0, -1), (0, 1)) if dr else ((-1, 0), (1, 0))
-                for pr_, pc_ in perps:
-                    nr, nc = r + dr + pr_, c + dc + pc_
-                    if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is not None and hs[x[0]] and x[1] != KING:
-                            ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
-            elif k == KNIGHT or k == KING:
-                for dr, dc in (KN_D if k == KNIGHT else KG_D):
-                    nr, nc = r + dr, c + dc
-                    if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is None or (hs[x[0]] and x[1] != KING):
-                            ap((i, nr * N + nc, 0))
-                if k == KING and self.cr[p] and i == self.king_home[p]:
-                    self._castles(i, p, ap)
-                elif k == KNIGHT and self.army:
-                    self._heli(i, p, ap)
-            else:
-                dirs = ORTH if k == ROOK else DIAG if k == BISHOP else KG_D
-                for dr, dc in dirs:
-                    nr, nc = r + dr, c + dc
-                    rolled = False
-                    while 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
-                        x = sq[nr * N + nc]
-                        if x is None:
-                            ap((i, nr * N + nc, 9 if rolled else 0))
-                        else:
-                            if hs[x[0]] and x[1] != KING:
-                                ap((i, nr * N + nc, 9 if rolled else 0))
-                                if self.army and k == ROOK:                  # tank keeps rolling
-                                    rolled = True
-                                    nr += dr
-                                    nc += dc
-                                    continue
-                            break
-                        nr += dr
-                        nc += dc
+            if pc is not None and pc[0] == p:
+                self._piece_moves(i, pc[1], p, hs, ap)
         if self.army:                                           # artillery: hit any non-own non-king piece
             targets = None
             for i in range(N * N):
@@ -1123,6 +1070,67 @@ class Board4:
                     for t in targets:
                         ap((i, t, 5))
         return out
+
+    def pseudo_from(self, i, p):
+        """Moves of the one piece on square i (no artillery shots)."""
+        out = []
+        self._piece_moves(i, self.sq[i][1], p, self.foes(p), out.append)
+        return out
+
+    def _piece_moves(self, i, k, p, hs, ap):
+        sq, ok, N = self.sq, self.ok, self.N
+        r, c = divmod(i, N)
+        if k == PAWN:
+            dr, dc = FDIRS[p]
+            nr, nc = r + dr, c + dc
+            if self.army and 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:      # soldier shot
+                x = sq[nr * N + nc]
+                if x is not None and hs[x[0]] and x[1] != KING:
+                    ap((i, nr * N + nc, 5))
+            if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc] and sq[nr * N + nc] is None:
+                ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
+                if self.dbl and self.on_start(p, r, c):
+                    r2, c2 = nr + dr, nc + dc
+                    if ok[r2 * N + c2] and sq[r2 * N + c2] is None:
+                        ap((i, r2 * N + c2, 0))
+            perps = ((0, -1), (0, 1)) if dr else ((-1, 0), (1, 0))
+            for pr_, pc_ in perps:
+                nr, nc = r + dr + pr_, c + dc + pc_
+                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is not None and hs[x[0]] and x[1] != KING:
+                        ap((i, nr * N + nc, 1 if self.is_promo(p, nr, nc) else 0))
+        elif k == KNIGHT or k == KING:
+            for dr, dc in (KN_D if k == KNIGHT else KG_D):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is None or (hs[x[0]] and x[1] != KING):
+                        ap((i, nr * N + nc, 0))
+            if k == KING and self.cr[p] and i == self.king_home[p]:
+                self._castles(i, p, ap)
+            elif k == KNIGHT and self.army:
+                self._heli(i, p, ap)
+        else:
+            dirs = ORTH if k == ROOK else DIAG if k == BISHOP else KG_D
+            for dr, dc in dirs:
+                nr, nc = r + dr, c + dc
+                rolled = False
+                while 0 <= nr < N and 0 <= nc < N and ok[nr * N + nc]:
+                    x = sq[nr * N + nc]
+                    if x is None:
+                        ap((i, nr * N + nc, 9 if rolled else 0))
+                    else:
+                        if hs[x[0]] and x[1] != KING:
+                            ap((i, nr * N + nc, 9 if rolled else 0))
+                            if self.army and k == ROOK:                  # tank keeps rolling
+                                rolled = True
+                                nr += dr
+                                nc += dc
+                                continue
+                        break
+                    nr += dr
+                    nc += dc
 
     def _heli(self, i, p, ap):
         hs = self.foes(p)
@@ -1325,11 +1333,90 @@ class Board4:
         return self.attacked(self.kings[p], p)
 
 
+ATT_V = {PAWN: 1, KNIGHT: 3, BISHOP: 3.2, ROOK: 5, QUEEN: 9, KING: 30}     # attacker values (a king recaptures last)
+
+
+def least_attacker(b, s, side):
+    """Value of the cheapest piece of the players in `side` (4 booleans) that attacks square s, or None.
+    Army units are treated as their chess shapes, plus soldiers shooting ahead.  Artillery (which can hit any
+    piece) is left out: that threat is always there, so it says nothing about which move is safer."""
+    sq, N = b.sq, b.N
+    r, c = divmod(s, N)
+    best = None
+    for q in range(4):
+        if not side[q]:
+            continue
+        dr, dc = FDIRS[q]
+        pr_, pc_ = (0, 1) if dr else (1, 0)
+        for sg in (-1, 1):
+            rr, cc = r - dr - sg * pr_, c - dc - sg * pc_
+            if 0 <= rr < N and 0 <= cc < N:
+                x = sq[rr * N + cc]
+                if x is not None and x[0] == q and x[1] == PAWN:
+                    return 1
+        if b.army:                                         # a soldier shoots the square in front of it
+            rr, cc = r - dr, c - dc
+            if 0 <= rr < N and 0 <= cc < N:
+                x = sq[rr * N + cc]
+                if x is not None and x[0] == q and x[1] == PAWN:
+                    return 1
+    for dirs, kind in ((KN_D, KNIGHT), (KG_D, KING)):
+        for dr, dc in dirs:
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < N and 0 <= nc < N:
+                x = sq[nr * N + nc]
+                if x is not None and x[1] == kind and side[x[0]]:
+                    if kind == KNIGHT:
+                        return 3
+                    best = ATT_V[KING]
+    for dirs, kind in ((DIAG, BISHOP), (ORTH, ROOK)):
+        for dr, dc in dirs:
+            nr, nc = r + dr, c + dc
+            while 0 <= nr < N and 0 <= nc < N:
+                x = sq[nr * N + nc]
+                if x is not None:
+                    if side[x[0]] and (x[1] == kind or x[1] == QUEEN):
+                        v = ATT_V[x[1]]
+                        if best is None or v < best:
+                            best = v
+                    break
+                nr += dr
+                nc += dc
+    return best
+
+
+def bot4_risk(b, s, kind, foes, friends):
+    """What the piece on s probably loses to the next capture: all of it if it hangs, the difference if a cheaper
+    piece can take it and we recapture."""
+    att = least_attacker(b, s, foes)
+    if att is None:
+        return 0.0
+    v = SAFE_V[kind]
+    if least_attacker(b, s, friends) is None:
+        return v
+    return max(0.0, v - att)
+
+
+def bot4_home(b, p, i):
+    r, c = divmod(i, b.N)
+    e = b.N - 1
+    return (r == 0, c == 0, r == e, c == e)[p] or (b.layout == "military" and (r == 1, c == 1, r == e - 1, c == e - 1)[p])
+
+
 def bot4_move(b, p, elo, legal):
+    """4-player bots: every move is scored by what it wins, what the next captures would cost us (the moved piece
+    and anything left hanging, counting defenders), the threats it makes, checks and mates, and opening sense
+    (develop the knights and bishops, castle, keep the king and queen home early)."""
     noise, rand_p = level(LEVELS4, elo)
     if random.random() < rand_p:
         return random.choice(legal)
-    attacked_from = {}
+    al = b.alive
+    foes = [q != p and al[q] and b.hostile[p][q] for q in range(4)]
+    friends = [q == p or (al[q] and not b.hostile[p][q]) for q in range(4)]
+    mine = [i for i, x in enumerate(b.sq) if x is not None and x[0] == p and x[1] != KING]
+    undeveloped = sum(1 for i in mine if b.sq[i][1] in (KNIGHT, BISHOP) and bot4_home(b, p, i))
+    can_castle = bool(b.cr[p]) and b.kings[p] == b.king_home[p]
+    sharp = elo >= 1100
     best, best_s = None, -1e9
     mid = (b.N - 1) / 2
     for m in legal:
@@ -1353,14 +1440,27 @@ def bot4_move(b, p, elo, legal):
                 elif b.alive[x[0]]:
                     gain += POINTS[x[1]]
         dest = f if fl == 5 else t
-        if f not in attacked_from:
-            attacked_from[f] = b.attacked(f, p)
         u = b.make(m, p)
-        s = gain - loss + (8 if fl == 1 else 0) + (0.4 if fl in (2, 3) else 0)
-        if b.attacked(dest, p):
-            s -= SAFE_V[kind] * (0.9 if not gain else 0.6)
-        if attacked_from[f]:
-            s += SAFE_V[kind] * 0.5
+        moved = b.sq[dest][1] if b.sq[dest] is not None else kind
+        s = gain - loss + (8 if fl == 1 else 0)
+        # what the next captures cost: the biggest loss counts fully, a second one partly (others may take it too)
+        risks = sorted((bot4_risk(b, i if i != f else dest, b.sq[i if i != f else dest][1], foes, friends)
+                        for i in mine if b.sq[i if i != f else dest] is not None), reverse=True)
+        if risks:
+            s -= risks[0] * 0.9 + (risks[1] * 0.3 if len(risks) > 1 else 0)
+        if sharp and fl != 5 and moved != KING:          # threats: enemy pieces the moved piece now hits
+            hits = []
+            for x2 in b.pseudo_from(dest, p):
+                y = b.sq[x2[1]]
+                if y is not None and foes[y[0]] and y[1] != KING:
+                    gain2 = SAFE_V[y[1]] if least_attacker(b, x2[1], [q == y[0] or (al[q] and not b.hostile[y[0]][q])
+                                                                        for q in range(4)]) is None \
+                        else SAFE_V[y[1]] - SAFE_V[moved]
+                    if gain2 > 0:
+                        hits.append(gain2)
+            hits.sort(reverse=True)
+            if hits:
+                s += hits[0] * 0.15 + (hits[1] * 0.35 if len(hits) > 1 else 0)          # a fork is hard to escape
         if elo >= 900:
             for q in range(4):
                 if q != p and b.alive[q] and b.hostile[p][q] and b.attacked(b.kings[q], q):
@@ -1371,6 +1471,17 @@ def bot4_move(b, p, elo, legal):
         r, c = divmod(t, b.N)
         if kind in (KNIGHT, BISHOP, PAWN) and fl != 5:
             s += (mid - abs(r - mid) + mid - abs(c - mid)) * 0.04
+        if elo >= 500:                                     # opening sense
+            if fl in (2, 3):
+                s += 0.8
+            elif kind == KING and can_castle:
+                s -= 0.7
+            elif kind in (KNIGHT, BISHOP) and bot4_home(b, p, f) and not bot4_home(b, p, t):
+                s += 0.35
+            elif kind == QUEEN and gain == 0 and undeveloped >= 2:
+                s -= 0.4
+            elif kind == ROOK and gain == 0 and can_castle:
+                s -= 0.2
         if kind == QUEEN and gain == 0:
             s -= 0.3
         s += random.gauss(0, noise)
@@ -8682,6 +8793,702 @@ def fetch_puzzle(date):
 # ----------------------------------------------------------------------------
 # Home screen and the Play online screen
 # ----------------------------------------------------------------------------
+# ----------------------------------------------------------------------------
+# Train: openings, traps and endgames, from either side
+# ----------------------------------------------------------------------------
+TRAIN = json.loads(r"""
+{
+ "openings": [
+  {
+   "id": "italian",
+   "name": "Italian Game",
+   "about": "Develop fast, aim the bishop at f7, castle, then build the centre slowly with c3 and d3.",
+   "line": "e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 c2c3 g8f6 d2d3 d7d6 e1g1 e8g8"
+  },
+  {
+   "id": "ruy",
+   "name": "Ruy Lopez",
+   "about": "Pressure the knight that defends e5, castle early, and keep the bishop on the a2-g8 diagonal.",
+   "line": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7 f1e1 b7b5 a4b3 d7d6 c2c3 e8g8"
+  },
+  {
+   "id": "scotch",
+   "name": "Scotch Game",
+   "about": "Open the centre at once with d4 and fight for space; Black gets active pieces in return.",
+   "line": "e2e4 e7e5 g1f3 b8c6 d2d4 e5d4 f3d4 g8f6 d4c6 b7c6 e4e5 d8e7 d1e2 f6d5 c2c4"
+  },
+  {
+   "id": "najdorf",
+   "name": "Sicilian Najdorf",
+   "about": "Black trades a wing pawn for White's centre pawn, then a6 keeps White's pieces off b5.",
+   "line": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6 c1e3 e7e5 d4b3 c8e6"
+  },
+  {
+   "id": "dragon",
+   "name": "Sicilian Dragon",
+   "about": "Black fianchettoes the bishop on the long diagonal; White often castles long and attacks.",
+   "line": "e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 g7g6 c1e3 f8g7 f2f3 e8g8 d1d2 b8c6"
+  },
+  {
+   "id": "french",
+   "name": "French Advance",
+   "about": "White grabs space with e5; Black hits the pawn chain at its base with c5 and Qb6.",
+   "line": "e2e4 e7e6 d2d4 d7d5 e4e5 c7c5 c2c3 b8c6 g1f3 d8b6 a2a3 c5c4"
+  },
+  {
+   "id": "caro",
+   "name": "Caro-Kann Classical",
+   "about": "A solid defence: Black develops the light-squared bishop before playing e6.",
+   "line": "e2e4 c7c6 d2d4 d7d5 b1c3 d5e4 c3e4 c8f5 e4g3 f5g6 h2h4 h7h6 g1f3 b8d7"
+  },
+  {
+   "id": "scandi",
+   "name": "Scandinavian",
+   "about": "Black hits e4 at once and brings the queen out early, then tucks it away on a5.",
+   "line": "e2e4 d7d5 e4d5 d8d5 b1c3 d5a5 d2d4 g8f6 g1f3 c8f5"
+  },
+  {
+   "id": "qgd",
+   "name": "Queen's Gambit Declined",
+   "about": "Black keeps the d5 point with e6 and develops calmly; White pins the f6 knight.",
+   "line": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 f8e7 e2e3 e8g8 g1f3 b8d7"
+  },
+  {
+   "id": "slav",
+   "name": "Slav Defence",
+   "about": "Black supports d5 with c6, takes on c4, and gets the bishop out to f5 before e6.",
+   "line": "d2d4 d7d5 c2c4 c7c6 g1f3 g8f6 b1c3 d5c4 a2a4 c8f5 e2e3 e7e6 f1c4 f8b4"
+  },
+  {
+   "id": "london",
+   "name": "London System",
+   "about": "White sets up the same way against almost anything: Bf4, e3, c3, Nd2 and a solid centre.",
+   "line": "d2d4 d7d5 c1f4 g8f6 e2e3 c7c5 c2c3 b8c6 b1d2 e7e6 g1f3 f8d6 f4g3 e8g8 f1d3"
+  },
+  {
+   "id": "kid",
+   "name": "King's Indian",
+   "about": "Black lets White build a big centre, castles, then strikes back with e5.",
+   "line": "d2d4 g8f6 c2c4 g7g6 b1c3 f8g7 e2e4 d7d6 g1f3 e8g8 f1e2 e7e5 e1g1 b8c6 d4d5 c6e7"
+  },
+  {
+   "id": "nimzo",
+   "name": "Nimzo-Indian",
+   "about": "Black pins the c3 knight to stop e4, ready to give the bishop for the knight.",
+   "line": "d2d4 g8f6 c2c4 e7e6 b1c3 f8b4 e2e3 e8g8 f1d3 d7d5 g1f3 c7c5 e1g1"
+  },
+  {
+   "id": "english",
+   "name": "English Opening",
+   "about": "White controls d5 from the side with c4 and a fianchettoed bishop on g2.",
+   "line": "c2c4 e7e5 b1c3 g8f6 g1f3 b8c6 g2g3 d7d5 c4d5 f6d5 f1g2 d5b6 e1g1 f8e7"
+  },
+  {
+   "id": "kga",
+   "name": "King's Gambit",
+   "about": "White gives a pawn to open the f-file and race ahead in development.",
+   "line": "e2e4 e7e5 f2f4 e5f4 g1f3 g7g5 h2h4 g5g4 f3e5 g8f6"
+  }
+ ],
+ "traps": [
+  {
+   "id": "scholar",
+   "name": "Scholar's Mate",
+   "trapper": "w",
+   "about": "Queen and bishop both hit f7.",
+   "setup": "e2e4 e7e5 f1c4 b8c6 d1h5",
+   "trap": "g8f6 h5f7",
+   "defense": "g7g6|d8e7",
+   "trap_note": "Nf6?? attacked the queen but left f7 to fall: Qxf7 is mate.",
+   "defense_note": "g6 (or Qe7) blocks the queen's attack on f7 - and White's queen will have to move again."
+  },
+  {
+   "id": "legal",
+   "name": "Legal's Mate",
+   "trapper": "w",
+   "about": "White gives up the queen for a mating net.",
+   "setup": "e2e4 e7e5 g1f3 d7d6 f1c4 c8g4 b1c3 g7g6 f3e5",
+   "trap": "g4d1 c4f7 e8e7 c3d5",
+   "defense": "d6e5",
+   "trap_note": "Bxd1?? grabbed the queen, but Bxf7+ and Nd5 mate.",
+   "defense_note": "dxe5 takes the knight instead: White wins back the bishop with Qxg4, but there is no mate."
+  },
+  {
+   "id": "petrov",
+   "name": "Petrov Copycat Trap",
+   "trapper": "w",
+   "about": "Copying White's knight grab loses the queen.",
+   "setup": "e2e4 e7e5 g1f3 g8f6 f3e5",
+   "trap": "f6e4 d1e2 e4f6 e5c6 d8e7 c6e7 f8e7",
+   "defense": "d7d6",
+   "trap_note": "After Nxe4 and Nf6??, Nc6+ is a discovered check that wins the queen.",
+   "defense_note": "d6 first kicks the knight; only then take on e4."
+  },
+  {
+   "id": "shilling",
+   "name": "Blackburne Shilling Gambit",
+   "trapper": "b",
+   "about": "Black leaves e5 hanging - it's bait.",
+   "setup": "e2e4 e7e5 g1f3 b8c6 f1c4 c6d4",
+   "trap": "f3e5 d8g5 e5f7 g5g2 h1f1 g2e4 c4e2 d4f3",
+   "defense": "f3d4|e1g1|c2c3",
+   "trap_note": "Nxe5?? walked into Qg5: Black wins the g-pawn, then mates with Nf3.",
+   "defense_note": "Nxd4 (or castling, or c3) ignores the bait: Black's gambit just loses time."
+  },
+  {
+   "id": "elephant",
+   "name": "Elephant Trap",
+   "trapper": "b",
+   "about": "The pinned knight on f6 is not really pinned.",
+   "setup": "d2d4 d7d5 c2c4 e7e6 b1c3 g8f6 c1g5 b8d7 c4d5 e6d5",
+   "trap": "c3d5 f6d5 g5d8 f8b4 d1d2 b4d2 e1d2 e8d8",
+   "defense": "e2e3|g1f3",
+   "trap_note": "Nxd5?? Nxd5! Bxd8 Bb4+ wins back the queen and Black ends a piece up.",
+   "defense_note": "Developing with e3 (or Nf3) keeps the pin and the extra pawn trick never works."
+  },
+  {
+   "id": "noah",
+   "name": "Noah's Ark Trap",
+   "trapper": "b",
+   "about": "White's Ruy Lopez bishop gets trapped by Black's queenside pawns.",
+   "setup": "e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 d7d6 d2d4 b7b5 a4b3 c6d4 f3d4 e5d4",
+   "trap": "d1d4 c7c5 d4d5 c8e6 d5c6 e6d7 c6d5 c5c4 b3c4 b5c4",
+   "defense": "b3d5|c2c3",
+   "trap_note": "Qxd4?? lets c5 and c4 trap the bishop on b3: White has to give it up for two pawns.",
+   "defense_note": "Bd5 (or c3) keeps the bishop out of the pawn net."
+  },
+  {
+   "id": "lasker",
+   "name": "Lasker Trap",
+   "trapper": "b",
+   "about": "In the Albin Countergambit the d4 pawn becomes a monster.",
+   "setup": "d2d4 d7d5 c2c4 e7e5 d4e5 d5d4",
+   "trap": "e2e3 f8b4 c1d2 d4e3 d2b4 e3f2 e1e2 f2g1n",
+   "defense": "g1f3",
+   "trap_note": "e3? and Bxb4?? let the pawn run to g1 and promote to a knight with check.",
+   "defense_note": "Nf3 develops and attacks d4 - the safe main line."
+  },
+  {
+   "id": "englund",
+   "name": "Englund Gambit Trap",
+   "trapper": "b",
+   "about": "Black's queen hunts White's queenside.",
+   "setup": "d2d4 e7e5 d4e5 b8c6 g1f3 d8e7",
+   "trap": "c1f4 e7b4 f4d2 b4b2 d2c3 f8b4 d1d2 b4c3 d2c3 b2c1",
+   "defense": "d1d5|b1c3|c1g5",
+   "trap_note": "Bf4? Qb4+ and Qxb2 - then Bc3?? Bb4! and Qc1 is mate.",
+   "defense_note": "Qd5, Nc3 or Bg5 keep b2 safe and White stays a pawn up."
+  },
+  {
+   "id": "kieninger",
+   "name": "Kieninger Trap",
+   "trapper": "b",
+   "about": "A Budapest Gambit trick on the e-file.",
+   "setup": "d2d4 g8f6 c2c4 e7e5 d4e5 f6g4 c1f4 b8c6 g1f3 f8b4 b1d2 d8e7 a2a3 g4e5",
+   "trap": "a3b4 e5d3",
+   "defense": "e2e3",
+   "trap_note": "axb4?? Nd3 is mate - the e2 pawn is pinned by the queen on e7.",
+   "defense_note": "e3 covers d3, and White is simply better."
+  }
+ ],
+ "endgames": [
+  {
+   "id": "kqk",
+   "name": "Queen checkmate",
+   "role": "attack",
+   "goal": "mate",
+   "limit": 15,
+   "fen": "8/8/8/4k3/8/8/8/4K2Q w",
+   "about": "Box the king in with the queen (a knight's move away), bring your king up, mate on the edge. Don't stalemate!",
+   "side": "w"
+  },
+  {
+   "id": "krk",
+   "name": "Rook checkmate",
+   "role": "attack",
+   "goal": "mate",
+   "limit": 30,
+   "fen": "8/8/8/4k3/8/8/8/R3K3 w",
+   "about": "Use the rook to cut the king off, shrink its box, and use your king to take the opposition.",
+   "side": "w"
+  },
+  {
+   "id": "opp_win",
+   "name": "Opposition: win it",
+   "role": "attack",
+   "goal": "win",
+   "limit": 25,
+   "fen": "8/4k3/8/4K3/4P3/8/8/8 b",
+   "about": "The defending king must give way. Get your king two squares in front of your pawn, then push it.",
+   "side": "w"
+  },
+  {
+   "id": "opp_hold",
+   "name": "Opposition: hold the draw",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 15,
+   "fen": "8/4k3/8/4K3/4P3/8/8/8 w",
+   "about": "Keep the opposition: when the attacking king moves sideways, mirror it, and go straight back in front of the pawn.",
+   "side": "b"
+  },
+  {
+   "id": "square",
+   "name": "Rule of the square",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 8,
+   "fen": "8/8/8/5k2/P7/8/8/7K b",
+   "about": "Step into the pawn's square (pawn to its promotion square) and you catch it in time.",
+   "side": "b"
+  },
+  {
+   "id": "lucena",
+   "name": "Lucena: build a bridge",
+   "role": "attack",
+   "goal": "win",
+   "limit": 25,
+   "fen": "1K6/1P2k3/8/8/8/8/2r5/3R4 w",
+   "about": "Put your rook on your 4th rank, walk the king out, and block the checks with the rook (the bridge).",
+   "side": "w"
+  },
+  {
+   "id": "philidor",
+   "name": "Philidor: third-rank defence",
+   "role": "defend",
+   "goal": "draw",
+   "hold": 20,
+   "fen": "4k3/R7/1r6/4PK2/8/8/8/8 b",
+   "about": "Keep your rook on your 3rd rank until the pawn advances, then check the king from behind.",
+   "side": "b"
+  }
+ ]
+}
+""")
+PROMO_FL = {"q": 4, "r": 6, "b": 7, "n": 8}
+
+
+def parse_line(line):
+    """'e2e4 g7g6|d8e7 f2g1n' -> [[(from, to, promotion flag or None), alternatives...], ...]"""
+    out = []
+    for tok in line.split():
+        alts = []
+        for a in tok.split("|"):
+            alts.append(((int(a[1]) - 1) * 8 + ord(a[0]) - 97, (int(a[3]) - 1) * 8 + ord(a[2]) - 97,
+                         PROMO_FL.get(a[4:5])))
+        out.append(alts)
+    return out
+
+
+def board_from_fen(fen, mirror=False):
+    """A normal-chess board from the piece part of a FEN and the side to move (no castling / en passant).
+    mirror swaps the colours and flips the board, so a lesson can be played from the other side."""
+    rows, turn = fen.split()[0].split("/"), fen.split()[1]
+    b = Board("normal")
+    b.sq, b.castle, b.ep, b.halfmove, b.cd = [0] * 64, frozenset(), -1, 0, {}
+    kinds = {"p": PAWN, "n": KNIGHT, "b": BISHOP, "r": ROOK, "q": QUEEN, "k": KING}
+    for k, row in enumerate(rows):
+        r, c = 7 - k, 0
+        for ch in row:
+            if ch.isdigit():
+                c += int(ch)
+                continue
+            b.sq[r * 8 + c] = kinds[ch.lower()] * (1 if ch.isupper() else -1)
+            c += 1
+    b.turn = 1 if turn == "w" else -1
+    if mirror:
+        sq = [0] * 64
+        for i, p in enumerate(b.sq):
+            sq[(7 - i // 8) * 8 + i % 8] = -p
+        b.sq, b.turn = sq, -b.turn
+    b.kings = {1: b.sq.index(KING), -1: b.sq.index(-KING)}
+    b.history = [b.key()]
+    return b
+
+
+def train_done():
+    d = load_settings().get("train_done")
+    return d if isinstance(d, dict) else {}
+
+
+def lesson_modes(cat, lesson):
+    """The two ways to practise a lesson: (mode, button label)."""
+    if cat == "traps":
+        tr = "White" if lesson["trapper"] == "w" else "Black"
+        vi = "Black" if tr == "White" else "White"
+        return [("set", "Set it (%s)" % tr), ("avoid", "Avoid it (%s)" % vi)]
+    return [("w", "As White"), ("b", "As Black")]
+
+
+def material(b, color):
+    return sum(VALS[abs(p)] for p in b.sq if p and (p > 0) == (color > 0) and abs(p) != KING)
+
+
+class TrainGame(Game2P):
+    """One lesson.  Openings and traps follow a line: you play your side's moves, the other side's are played for
+    you (a wrong move just says so).  Endgames are played against the engine with a goal: mate, win or hold."""
+    back_to = "train"
+    no_history = True
+    REPLY_DELAY = 0.6
+    PLAY_ON_ELO = 1300
+
+    def __init__(self, glyphs, cat, lesson, mode):
+        self.cat, self.lesson, self.mode = cat, lesson, mode
+        if cat == "traps":
+            tr = 1 if lesson["trapper"] == "w" else -1
+            side = tr if mode == "set" else -tr
+        else:
+            side = 1 if mode == "w" else -1
+        self.mirror = cat == "endgames" and lesson["side"] != mode
+        super().__init__(glyphs, "normal", 2300 if cat == "endgames" else self.PLAY_ON_ELO, side)
+        self.title = lesson["name"]
+        self.reset()
+
+    def key(self):
+        return "%s:%s:%s" % (self.cat, self.lesson["id"], self.mode)
+
+    def reset(self):
+        self.gen += 1                                   # drops a bot move still being thought about
+        self.thinking = False
+        les = self.lesson
+        if self.cat == "endgames":
+            self.board, self.kind = board_from_fen(les["fen"], self.mirror), "end"
+            self.diff0 = material(self.board, self.human) - material(self.board, -self.human)
+            self.script = []
+        else:
+            self.board, self.kind = Board("normal"), "line"
+            line = les["line"] if self.cat == "openings" else \
+                les["setup"] + " " + (les["trap"] if self.mode == "set" else les["defense"])
+            self.script = parse_line(line)
+        self.legal = self.board.legal()
+        self.moves, self.log, self.last, self.result, self.outcome = [], [], None, None, None
+        self.step, self.wrong, self.hint_level, self.hint_arrow = 0, 0, 0, None
+        self.marks, self.arrows = set(), frozenset()
+        self.review, self.show_review = None, False
+        self.reply_at = time.time() + self.REPLY_DELAY if self.board.turn != self.human and self.kind == "line" else None
+        self.note, self.note_col = self.intro(), MUTED
+        self.cancel()
+
+    def intro(self):
+        les = self.lesson
+        if self.cat == "openings":
+            return "Play %s's moves of the %s." % ("White" if self.human == 1 else "Black", les["name"])
+        if self.cat == "traps":
+            return ("Play the moves that set the trap, then punish the mistake." if self.mode == "set" else
+                    "Your opponent is setting a trap. Find the safe move when it comes.")
+        g = les["goal"]
+        return {"mate": "Checkmate within %d moves." % les.get("limit", 0),
+                "win": "Win: promote the pawn or win decisive material within %d moves." % les.get("limit", 0),
+                "draw": "Hold the draw for %d moves." % les.get("hold", 0)}[g]
+
+    # -- the scripted line -------------------------------------------------
+    @staticmethod
+    def matches(m, alt):
+        f, t, promo = alt
+        if m[0] != f or m[1] != t:
+            return False
+        if promo is not None:
+            return m[2] == promo
+        return m[2] not in (6, 7, 8)                   # a promotion counts as the queen unless the line says otherwise
+
+    def line_move(self, alt):
+        f, t, promo = alt
+        mv = next((m for m in self.legal if m[0] == f and m[1] == t), None)
+        if mv is not None and promo is not None:
+            mv = (f, t, promo)
+        return mv
+
+    def play(self, m):
+        if self.kind == "line" and self.board.turn == self.human and not self.result:
+            if not any(self.matches(m, a) for a in self.script[self.step]):
+                self.wrong += 1
+                self.note, self.note_col = "Not this line's move - try again (Hint helps)", (220, 120, 90)
+                self.cancel()
+                return
+        mover = self.board.turn
+        super().play(m)
+        if self.kind == "line":
+            self.result = None                          # the line decides when it's over
+            self.step += 1
+            self.hint_level, self.hint_arrow, self.marks = 0, None, set()
+            if mover == self.human:
+                self.note, self.note_col = "Correct!", ACCENT
+            if self.step >= len(self.script):
+                self.finish_line()
+            elif self.board.turn != self.human:
+                self.reply_at = time.time() + self.REPLY_DELAY
+        elif self.kind == "end":
+            self.hint_arrow = None
+            self.check_goal()
+
+    def finish_line(self):
+        les = self.lesson
+        if self.cat == "openings":
+            self.result, note = "Line complete!", les["about"]
+        elif self.mode == "set":
+            self.result, note = "Trap sprung!", les["trap_note"]
+        else:
+            self.result, note = "Trap avoided!", les["defense_note"]
+        self.outcome, self.note, self.note_col = "ok", note, ACCENT
+        self.mark_done()
+
+    def mark_done(self):
+        d = train_done()
+        d[self.key()] = True
+        save_settings(train_done=d)
+
+    def update(self):
+        if self.kind != "line":
+            super().update()
+            return
+        if not self.reply_at or time.time() < self.reply_at or self.animating() or self.result:
+            return
+        self.reply_at = None
+        mv = self.line_move(self.script[self.step][0])
+        if mv is None:
+            self.result, self.outcome = "This lesson's line doesn't fit the position", "fail"
+            return
+        self.play(mv)
+
+    # -- endgames ------------------------------------------------------------
+    def time_limit(self):
+        return 1.0 if self.kind == "end" else super().time_limit()
+
+    def player_moves(self):
+        first = 0 if self.board_start_turn() == self.human else 1
+        return len(self.moves[first::2])
+
+    def board_start_turn(self):
+        t = 1 if self.lesson["fen"].split()[1] == "w" else -1
+        return -t if self.mirror else t
+
+    def check_goal(self):
+        les, me, b = self.lesson, self.human, self.board
+        g = les["goal"]
+        if self.result:                                  # mate, stalemate or a draw rule
+            if not self.legal and b.in_check():
+                if b.turn == -me:
+                    return self.success("Checkmate!")
+                return self.fail("You were checkmated")
+            return self.success("Draw - you held it! (%s)" % self.result) if g == "draw" else \
+                self.fail(self.result)
+        if b.turn != me:
+            return
+        diff, n = material(b, me) - material(b, -me), self.player_moves()
+        if g == "win" and diff >= self.diff0 + 400:
+            return self.success("You won it - decisive material!")
+        if g == "draw" and diff <= self.diff0 - 400:
+            return self.fail("The attacker broke through")
+        if g in ("mate", "win") and n >= les.get("limit", 99):
+            return self.fail("Out of moves (%d)" % les["limit"])
+        if g == "draw" and n >= les.get("hold", 99):
+            return self.success("You held for %d moves!" % les["hold"])
+
+    def success(self, msg):
+        self.result, self.outcome = msg, "ok"
+        self.note, self.note_col = "Well done!", ACCENT
+        self.mark_done()
+
+    def fail(self, msg):
+        self.result, self.outcome = msg, "fail"
+        self.note, self.note_col = "Not this time - press Retry and try again.", (220, 120, 90)
+
+    # -- buttons -------------------------------------------------------------
+    def hint(self):
+        if self.result or self.board.turn != self.human:
+            return
+        if self.kind == "line":
+            alt = self.script[self.step][0]
+            self.hint_level += 1
+            if self.hint_level == 1:
+                self.marks = {alt[0]}
+                self.note, self.note_col = "Hint: move the highlighted piece (Hint again shows the move)", \
+                    (200, 190, 120)
+            else:
+                self.hint_arrow = (alt[0], alt[1])
+                self.note, self.note_col = "The line plays the arrow's move", (200, 190, 120)
+        elif self.kind == "end":
+            mv = choose_move(self.board.copy(), 2300, 0.6)
+            if mv:
+                self.hint_arrow = (mv[0], mv[1])
+                self.note, self.note_col = "The engine suggests the arrow's move", (200, 190, 120)
+
+    def can_play_on(self):
+        return self.kind == "line" and self.outcome == "ok" and (self.cat == "openings" or self.mode == "avoid")
+
+    def play_on(self):
+        """Keep playing from here against a bot."""
+        self.kind, self.result, self.outcome = "play", None, None
+        self.note, self.note_col = "Playing on against a %d bot" % self.PLAY_ON_ELO, MUTED
+        self.marks, self.hint_arrow = set(), None
+        self.legal = self.board.legal()
+
+    def review_buttons(self):
+        return []
+
+    def buttons(self):
+        out = [("Menu", pygame.Rect(760, 650, 205, 40)), ("Retry", pygame.Rect(975, 650, 205, 40)),
+               ("Hint", pygame.Rect(760, 700, 205, 40)), ("Flip board", pygame.Rect(975, 700, 205, 40))]
+        if self.can_play_on():
+            out.append(("Play on", pygame.Rect(760, 600, 205, 40)))
+        elif self.kind == "play" and not self.result:
+            out.append(("Resign", pygame.Rect(760, 600, 205, 40)))
+        return out
+
+    def press(self, label):
+        if label == "Retry":
+            self.reset()
+        elif label == "Hint":
+            self.hint()
+        elif label == "Play on":
+            self.play_on()
+        elif label == "Flip board":
+            self.flip = not self.flip
+        elif label == "Resign":
+            self.resign()
+        return label
+
+    def draw_arrows(self, s):
+        if self.hint_arrow:
+            mine = self.arrows
+            self.arrows = frozenset(mine) | {self.hint_arrow}
+            super().draw_arrows(s)
+            self.arrows = mine
+        else:
+            super().draw_arrows(s)
+
+    @property
+    def HINT(self):
+        if self.can_play_on():
+            return "Play on against a bot, Retry, or go back to Train"
+        return "Retry to practise it again, or go back to Train"
+
+    # -- side panel ----------------------------------------------------------
+    def subtitle(self):
+        col = "White" if self.human == 1 else "Black"
+        if self.cat == "openings":
+            return "Opening - you play %s" % col
+        if self.cat == "traps":
+            return ("Trap - you set it as %s" if self.mode == "set" else "Trap - you avoid it as %s") % col
+        return "Endgame - %s as %s" % ("attack" if self.lesson["role"] == "attack" else "defend", col)
+
+    def side_text(self):
+        return ""
+
+    def status_text(self):
+        if self.result:
+            return self.result
+        if self.board.turn != self.human:
+            return "..." if self.kind == "line" else "Engine thinking..."
+        n = self.player_moves() if self.kind == "end" else 0
+        g = self.lesson.get("goal")
+        if self.kind == "end" and g in ("mate", "win"):
+            return "Your move  (%d of %d)" % (n + 1, self.lesson["limit"])
+        if self.kind == "end":
+            return "Your move  (%d of %d to hold)" % (n + 1, self.lesson["hold"])
+        return "Your move"
+
+    def draw_log(self, s, px, y):
+        if self.note:
+            for line in wrap_px(self.note, 22, 420)[:3]:
+                text(s, line, 22, (px, y), self.note_col)
+                y += 26
+        y += 8
+        if self.cat != "openings" or self.result:
+            about = self.lesson["about"] if not (self.cat == "openings" and self.result) else ""
+            for line in wrap_px(about, 19, 420)[:3]:
+                text(s, line, 19, (px, y), MUTED)
+                y += 23
+            y += 8
+        self.draw_moves(s, px, y, 590)
+
+
+class TrainScreen:
+    TABS = [("openings", "Openings"), ("traps", "Traps"), ("endgames", "Endgames")]
+    BACK = pygame.Rect(80, 680, 200, 50)
+    PREV = pygame.Rect(600, 680, 150, 50)
+    NEXT = pygame.Rect(770, 680, 150, 50)
+    ROW_Y, ROW_H, PER_PAGE = 168, 62, 8
+
+    def __init__(self, app):
+        self.app = app
+        self.tab, self.page = "openings", 0
+
+    def open(self):
+        self.app.state = "train"
+
+    def tab_rects(self):
+        return [(k, l, pygame.Rect(80 + n * 290, 96, 260, 46)) for n, (k, l) in enumerate(self.TABS)]
+
+    def items(self):
+        return TRAIN[self.tab]
+
+    def pages(self):
+        return max(1, (len(self.items()) + self.PER_PAGE - 1) // self.PER_PAGE)
+
+    def rows(self):
+        start = self.page * self.PER_PAGE
+        out = []
+        for n, les in enumerate(self.items()[start:start + self.PER_PAGE]):
+            r = pygame.Rect(80, self.ROW_Y + n * self.ROW_H, 840, self.ROW_H - 8)
+            btns = [(mode, label, pygame.Rect(r.right - 2 * 158 + k * 158, r.y + 7, 150, r.h - 14))
+                    for k, (mode, label) in enumerate(lesson_modes(self.tab, les))]
+            out.append((les, r, btns))
+        return out
+
+    def click(self, pos):
+        a = self.app
+        if self.BACK.collidepoint(pos):
+            a.state = "home"
+            return
+        for k, _, r in self.tab_rects():
+            if r.collidepoint(pos):
+                self.tab, self.page = k, 0
+                return
+        if self.PREV.collidepoint(pos) and self.page > 0:
+            self.page -= 1
+        elif self.NEXT.collidepoint(pos) and self.page < self.pages() - 1:
+            self.page += 1
+        for les, r, btns in self.rows():
+            for mode, _, br in btns:
+                if br.collidepoint(pos):
+                    a.begin_net_game(TrainGame(a.glyphs, self.tab, les, mode))
+                    return
+
+    def wheel(self, dy):
+        self.page = max(0, min(self.pages() - 1, self.page - dy))
+
+    def describe(self, les):
+        if self.tab == "endgames":
+            g = {"mate": "checkmate in %d" % les.get("limit", 0), "win": "win in %d" % les.get("limit", 0),
+                 "draw": "hold %d moves" % les.get("hold", 0)}[les["goal"]]
+            return ("Attack - " if les["role"] == "attack" else "Defend - ") + g + ".  " + les["about"]
+        return les["about"]
+
+    def draw(self, s):
+        s.fill(BG)
+        text(s, "TRAIN", 64, (W // 2, 46), TEXT, center=True)
+        for k, label, r in self.tab_rects():
+            button(s, r, label, k == self.tab)
+        done = train_done()
+        for les, r, btns in self.rows():
+            pygame.draw.rect(s, (46, 43, 40), r, border_radius=8)
+            text(s, les["name"], 24, (r.x + 14, r.y + 6))
+            lines = wrap_px(self.describe(les), 17, 490)
+            if lines:
+                text(s, lines[0] + (" ..." if len(lines) > 1 else ""), 17, (r.x + 14, r.y + 33), MUTED)
+            for mode, label, br in btns:                   # finished ones are shown highlighted
+                button(s, br, label, bool(done.get("%s:%s:%s" % (self.tab, les["id"], mode))))
+        n_done = sum(1 for les in self.items() for mode, _ in lesson_modes(self.tab, les)
+                     if done.get("%s:%s:%s" % (self.tab, les["id"], mode)))
+        text(s, "%d of %d done" % (n_done, 2 * len(self.items())), 20, (920, 150), MUTED, right=True)
+        button(s, self.BACK, "Back")
+        if self.pages() > 1:
+            button(s, self.PREV, "Previous", enabled=self.page > 0)
+            button(s, self.NEXT, "More", enabled=self.page < self.pages() - 1)
+            text(s, "page %d of %d" % (self.page + 1, self.pages()), 20, (580, 696), MUTED, right=True)
+
+
 class PuzzleListScreen:
     """Daily puzzle: today's puzzle and every earlier one."""
     BACK = pygame.Rect(80, 680, 200, 50)
@@ -8802,7 +9609,8 @@ class PuzzleListScreen:
 
 
 class HomeScreen:
-    BIG = [("bots", "Play bots"), ("online", "Play online"), ("puzzle", "Daily puzzle"), ("settings", "Settings")]
+    BIG = [("bots", "Play bots"), ("online", "Play online"), ("puzzle", "Daily puzzle"), ("train", "Train"),
+           ("settings", "Settings")]
     SMALL = [("saved", "Saved games"), ("history", "History"), ("analysis", "Analysis board"),
              ("fullscreen", "Fullscreen (F11)")]
 
@@ -8812,7 +9620,7 @@ class HomeScreen:
         self.results = queue.Queue()
 
     def rects(self):
-        out = [(k, l, pygame.Rect(W // 2 - 200, 190 + n * 84, 400, 68)) for n, (k, l) in enumerate(self.BIG)]
+        out = [(k, l, pygame.Rect(W // 2 - 200, 168 + n * 76, 400, 64)) for n, (k, l) in enumerate(self.BIG)]
         out += [(k, l, pygame.Rect(80 + n * 215, 560, 200, 48)) for n, (k, l) in enumerate(self.SMALL)]
         return out
 
@@ -8830,6 +9638,8 @@ class HomeScreen:
                 a.online_screen.open()
             elif k == "puzzle":
                 a.puzzle_list.open()
+            elif k == "train":
+                a.train_screen.open()
             elif k == "settings":
                 a.settings_screen.open()
             elif k == "saved":
@@ -9040,6 +9850,7 @@ class App:
         self.settings_screen = SettingsScreen(self)
         self.online_screen = OnlineScreen(self)
         self.puzzle_list = PuzzleListScreen(self)
+        self.train_screen = TrainScreen(self)
         self.net_status = None
         self.variant, self.elo, self.side = "normal", 900, "white"
         self.side4 = "red"                 # 4 Player color: "red" or "random"
@@ -9360,6 +10171,8 @@ class App:
                     self.online_screen.wheel(e.y)
                 if e.type == pygame.MOUSEWHEEL and self.state == "puzzles":
                     self.puzzle_list.wheel(e.y)
+                if e.type == pygame.MOUSEWHEEL and self.state == "train":
+                    self.train_screen.wheel(e.y)
                 if e.type == pygame.KEYDOWN and self.state == "tournament" and self.tview.chat() \
                         and self.tview.chat().chat_key(e):
                     continue
@@ -9380,7 +10193,7 @@ class App:
                             self.state = "online"
                         elif self.state in ("challenges", "tournament", "tsetup"):
                             self.state = "online"
-                        elif self.state in ("menu", "saved", "history", "puzzles"):
+                        elif self.state in ("menu", "saved", "history", "puzzles", "train"):
                             self.state = "home"
                         elif self.state == "online":
                             self.online_screen.cancel()
@@ -9402,6 +10215,7 @@ class App:
                         {"menu": self.menu_click, "lan": self.lobby.click, "challenges": self.inbox.click,
                          "home": self.home.click, "settings": self.settings_screen.click,
                          "online": self.online_screen.click, "puzzles": self.puzzle_list.click,
+                         "train": self.train_screen.click,
                          "saved": self.saved_screen.click, "random": self.random.click,
                          "history": self.history_screen.click,
                          "game": self.game_click, "tournament": self.tview.click,
@@ -9442,6 +10256,8 @@ class App:
                 self.online_screen.draw(self.view)
             elif self.state == "puzzles":
                 self.puzzle_list.draw(self.view)
+            elif self.state == "train":
+                self.train_screen.draw(self.view)
             elif self.state == "menu":
                 self.draw_menu()
             elif self.state == "lan":
